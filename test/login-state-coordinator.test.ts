@@ -80,6 +80,16 @@ describe('login-state coordinator', () => {
     expect(await readLoginState(tmpDir)).to.deep.equal({account: 'newer@example.com'})
   })
 
+  it('awaits an async predicate before deciding to delete', async () => {
+    await writeLoginStateCoordinated(tmpDir, 'current@example.com')
+
+    expect(await deleteLoginStateIf(tmpDir, await getLoginStateRevision(tmpDir), async () => false)).to.equal(false)
+    expect(await readLoginState(tmpDir)).to.deep.equal({account: 'current@example.com'})
+
+    expect(await deleteLoginStateIf(tmpDir, await getLoginStateRevision(tmpDir), async () => true)).to.equal(true)
+    expect(await readLoginState(tmpDir)).to.be.undefined
+  })
+
   it('continues the FIFO after an operation rejects', async () => {
     const failure = new Error('coordinated operation failed')
     const rejected = withLoginStateCoordination(tmpDir, async () => {

@@ -94,14 +94,14 @@ export async function getLoginStateRevision(dataDir: string): Promise<LoginState
 export async function deleteLoginStateIf(
   dataDir: string,
   expectedRevision: LoginStateRevision,
-  predicate: (state: LoginState) => boolean,
+  predicate: (state: LoginState) => boolean | Promise<boolean>,
 ): Promise<boolean> {
   return coordinate(dataDir, async normalized => {
     const revision = revisions.get(normalized) ?? 0
     if (normalized !== expectedRevision.dataDir || revision !== expectedRevision.revision) return false
 
     const state = await readLoginState(normalized)
-    if (!predicate(state)) return false
+    if (!(await predicate(state))) return false
 
     return deleteWithRevision(normalized, revision)
   })

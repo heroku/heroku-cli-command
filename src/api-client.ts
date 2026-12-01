@@ -1,6 +1,11 @@
 import type {Config} from '@oclif/core/interfaces'
 
-import {getStorageConfig, NativeCredentialNotFoundError, readLoginState} from '@heroku/heroku-credential-manager'
+import {
+  DEFAULT_CREDENTIAL_SERVICE,
+  getStorageConfig,
+  NativeCredentialNotFoundError,
+  readLoginState,
+} from '@heroku/heroku-credential-manager'
 import {HTTP, HTTPError, type HTTPRequestOptions} from '@heroku/http-call'
 import {CLIError, warn} from '@oclif/core/errors'
 import {ux} from '@oclif/core/ux'
@@ -534,10 +539,17 @@ export class APIClient {
     loginStateRevision: LoginStateRevision | undefined,
   ): void {
     if (!loginStatePresent || !loginStateRevision || !this.config.dataDir) return
+    // login.json belongs to the default service: login only writes it there. A miss on another
+    // service (such as a staging HEROKU_HOST) says nothing about whether that state is stale.
+    if (credentialService() !== DEFAULT_CREDENTIAL_SERVICE) return
     const cleanup = async () => {
-      await deleteLoginStateIf(this.config.dataDir, loginStateRevision, current => {
+      await deleteLoginStateIf(this.config.dataDir, loginStateRevision, async current => {
         const stateMatches = account === undefined ? current === undefined : current?.account === account
-        return stateMatches && generation === this._authResolutionGeneration
+        if (!stateMatches || generation !== this._authResolutionGeneration) return false
+        // Another process may have logged in since the lookup missed. Login saves the credential
+        // before it writes login.json, so a credential that resolves now means the state is fresh.
+        const missing = await this.storedCredentialMissing(account)
+        return missing && generation === this._authResolutionGeneration
       })
     }
 
@@ -550,5 +562,15 @@ export class APIClient {
     const result = this._authLifecycle.then(operation, operation)
     this._authLifecycle = result.then(() => {}, () => {})
     return result
+  }
+
+  /** Whether the stored credential is still missing. Any other failure counts as present, so cleanup keeps the state. */
+  private async storedCredentialMissing(account: string | undefined): Promise<boolean> {
+    try {
+      await getStoredAuth(account, vars.apiHost, credentialService())
+      return false
+    } catch (error) {
+      return this.isMissingCredentialError(error)
+    }
   }
 }
