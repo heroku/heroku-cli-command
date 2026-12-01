@@ -477,6 +477,124 @@ describe('api_client', () => {
       })
 
     test
+      .it('keeps login.json when a custom HEROKU_HOST has no stored credential', async ctx => {
+        process.env.HEROKU_HOST = 'staging.heroku.com'
+        let receivedService: string | undefined
+        setCredentialManagerProvider({
+          async getAuth(_account, _host, service) {
+            receivedService = service
+            throw new Error('No auth found')
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(tmpDir, 'production@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        expect(await cmd.heroku.getAuthEntry()).to.be.undefined
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        expect(receivedService).to.equal('heroku-cli@api.staging.heroku.com')
+        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'production@example.com'})
+      })
+
+    test
+      .it('keeps login.json when the stored credential reappears before cleanup runs', async ctx => {
+        const accounts: Array<string | undefined> = []
+        setCredentialManagerProvider({
+          async getAuth(account) {
+            accounts.push(account)
+            // Another process logs in between the miss and the cleanup.
+            if (accounts.length === 1) throw new Error('No auth found')
+            return {account: 'fresh@example.com', token: 'fresh-token'}
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(tmpDir, 'fresh@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        await cmd.heroku.getAuthEntry()
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        expect(accounts).to.deep.equal(['fresh@example.com', 'fresh@example.com'])
+        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'fresh@example.com'})
+      })
+
+    test
+      .it('keeps login.json when checking the stored credential again fails', async ctx => {
+        let getCalls = 0
+        setCredentialManagerProvider({
+          async getAuth() {
+            getCalls++
+            if (getCalls === 1) throw new Error('No auth found')
+            throw Object.assign(new Error('security process failed'), {code: 'EACCES'})
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(tmpDir, 'cached@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        await cmd.heroku.getAuthEntry()
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        expect(getCalls).to.equal(2)
+        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'cached@example.com'})
+      })
+
+    test
+      .it('keeps login.json when another account is written while the credential is checked again', async ctx => {
+        let getCalls = 0
+        setCredentialManagerProvider({
+          async getAuth() {
+            getCalls++
+            // Another process logs in as a different account during the second lookup.
+            if (getCalls === 2) await writeLoginState(tmpDir, 'other@example.com')
+            throw new Error('No auth found')
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(tmpDir, 'stale@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        await cmd.heroku.getAuthEntry()
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        expect(getCalls).to.equal(2)
+        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'other@example.com'})
+      })
+
+    test
+      .it('keeps login.json when auth changes while the credential is checked again', async ctx => {
+        let getCalls = 0
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+        setCredentialManagerProvider({
+          async getAuth() {
+            getCalls++
+            // A newer auth generation starts during the second lookup.
+            if (getCalls === 2) cmd.heroku.auth = 'newer-token'
+            throw new Error('No auth found')
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(tmpDir, 'stale@example.com')
+
+        await cmd.heroku.getAuthEntry()
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        expect(getCalls).to.equal(2)
+        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'stale@example.com'})
+      })
+
+    test
       .it('finishes stale login-state cleanup before a newer login writes login.json', async ctx => {
         const deleteStarted = deferred()
         const loginWriteFinished = deferred()

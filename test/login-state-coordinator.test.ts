@@ -1,4 +1,4 @@
-import {readLoginState} from '@heroku/heroku-credential-manager'
+import {readLoginState, writeLoginState} from '@heroku/heroku-credential-manager'
 import {expect} from 'chai'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -78,6 +78,29 @@ describe('login-state coordinator', () => {
     )
     expect(newerGeneration).to.equal(false)
     expect(await readLoginState(tmpDir)).to.deep.equal({account: 'newer@example.com'})
+  })
+
+  it('awaits an async predicate before deciding to delete', async () => {
+    await writeLoginStateCoordinated(tmpDir, 'current@example.com')
+
+    expect(await deleteLoginStateIf(tmpDir, await getLoginStateRevision(tmpDir), async () => false)).to.equal(false)
+    expect(await readLoginState(tmpDir)).to.deep.equal({account: 'current@example.com'})
+
+    expect(await deleteLoginStateIf(tmpDir, await getLoginStateRevision(tmpDir), async () => true)).to.equal(true)
+    expect(await readLoginState(tmpDir)).to.be.undefined
+  })
+
+  it('keeps login state that another process changes while the predicate runs', async () => {
+    await writeLoginStateCoordinated(tmpDir, 'stale@example.com')
+
+    const deleted = await deleteLoginStateIf(tmpDir, await getLoginStateRevision(tmpDir), async () => {
+      // An uncoordinated write stands in for another process.
+      await writeLoginState(tmpDir, 'other@example.com')
+      return true
+    })
+
+    expect(deleted).to.equal(false)
+    expect(await readLoginState(tmpDir)).to.deep.equal({account: 'other@example.com'})
   })
 
   it('continues the FIFO after an operation rejects', async () => {
