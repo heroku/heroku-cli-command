@@ -1,4 +1,9 @@
-import {readLoginState, writeLoginState} from '@heroku/heroku-credential-manager'
+import {
+  type LoginStateLocation,
+  loginStatePath,
+  readLoginState,
+  writeLoginState,
+} from '@heroku/heroku-credential-manager'
 import {Config} from '@oclif/core/config'
 import {ux} from '@oclif/core/ux'
 import {expect as chaiExpect, use} from 'chai'
@@ -19,6 +24,7 @@ import {writeLoginStateCoordinated} from '../src/login-state-coordinator.js'
 import {prompter} from '../src/prompter.js'
 import {RequestId, requestIdHeader} from '../src/request-id.js'
 import {restoreCredentialManagerStub, stubCredentialManager} from './helpers/credential-manager-stub.js'
+import {defaultAt} from './helpers/login-state.js'
 
 const SYSTEM_TMPDIR = os.tmpdir()
 const TEST_PLATFORM = process.platform === 'win32' ? 'win32' : 'darwin'
@@ -365,6 +371,7 @@ describe('api_client', () => {
   })
 
   describe('login state file integration', () => {
+    const STAGING_SERVICE = 'heroku-cli@api.staging.heroku.com'
     let tmpDir: string
     let platformStub: sinon.SinonStub
 
@@ -389,7 +396,7 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'cached@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'cached@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
         await cmd.heroku.getAuthEntry()
@@ -405,7 +412,7 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'logout-int@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'logout-int@example.com')
         api.delete('/oauth/sessions/~').reply(200, {})
         api.get('/oauth/authorizations').reply(200, [])
         api.get('/oauth/authorizations/~').reply(404, {id: 'not_found', resource: 'authorization'})
@@ -424,7 +431,7 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
         await cmd.heroku.getAuthEntry()
@@ -445,14 +452,14 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'cached@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'cached@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
 
         const error = await cmd.heroku.getAuthEntry().catch((error: unknown) => error)
 
         expect(error).to.equal(backendFailure)
-        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'cached@example.com'})
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'cached@example.com'})
         expect(await cmd.heroku.getAuthEntry()).to.deep.equal({account: 'cached@example.com', token: 'recovered-token'})
         expect(getCalls).to.equal(2)
       })
@@ -477,26 +484,98 @@ describe('api_client', () => {
       })
 
     test
-      .it('keeps login.json when a custom HEROKU_HOST has no stored credential', async ctx => {
+      .it('reads the login state for a custom HEROKU_HOST, not login.json', async ctx => {
         process.env.HEROKU_HOST = 'staging.heroku.com'
-        let receivedService: string | undefined
+        const received: Array<{account: string | undefined; service: string | undefined}> = []
         setCredentialManagerProvider({
-          async getAuth(_account, _host, service) {
-            receivedService = service
+          async getAuth(account, _host, service) {
+            received.push({account, service})
+            return {account: account ?? 'fallback@example.com', token: 'staging-token'}
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(defaultAt(tmpDir), 'production@example.com')
+        await writeLoginState({dataDir: tmpDir, service: STAGING_SERVICE}, 'staging@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        expect(await cmd.heroku.getAuthEntry()).to.deep.equal({account: 'staging@example.com', token: 'staging-token'})
+        expect(received).to.deep.equal([{account: 'staging@example.com', service: STAGING_SERVICE}])
+      })
+
+    test
+      .it('does not pass the login.json account to a custom HEROKU_HOST without its own state', async ctx => {
+        process.env.HEROKU_HOST = 'staging.heroku.com'
+        const received: Array<string | undefined> = []
+        setCredentialManagerProvider({
+          async getAuth(account) {
+            received.push(account)
             throw new Error('No auth found')
           },
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'production@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'production@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
 
         expect(await cmd.heroku.getAuthEntry()).to.be.undefined
         await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
-        expect(receivedService).to.equal('heroku-cli@api.staging.heroku.com')
-        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'production@example.com'})
+        expect(received[0]).to.be.undefined
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'production@example.com'})
+      })
+
+    test
+      .it('cleans up only the stale login state for a custom HEROKU_HOST', async ctx => {
+        process.env.HEROKU_HOST = 'staging.heroku.com'
+        setCredentialManagerProvider({
+          async getAuth() {
+            throw new Error('No auth found')
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        const staging = {dataDir: tmpDir, service: STAGING_SERVICE}
+        await writeLoginState(defaultAt(tmpDir), 'production@example.com')
+        await writeLoginState(staging, 'stale@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        expect(await cmd.heroku.getAuthEntry()).to.be.undefined
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        expect(fs.existsSync(loginStatePath(staging))).to.be.false
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'production@example.com'})
+      })
+
+    test
+      .it('deletes only the custom HEROKU_HOST login state on logout', async ctx => {
+        nock.cleanAll()
+        process.env.HEROKU_HOST = 'staging.heroku.com'
+        setCredentialManagerProvider({
+          async getAuth() {
+            return {account: 'staging@example.com', token: 'staging-token'}
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        const staging = {dataDir: tmpDir, service: STAGING_SERVICE}
+        await writeLoginState(defaultAt(tmpDir), 'production@example.com')
+        await writeLoginState(staging, 'staging@example.com')
+        const stagingApi = nock('https://api.staging.heroku.com')
+        stagingApi.delete('/oauth/sessions/~').reply(200, {})
+        stagingApi.get('/oauth/authorizations').reply(200, [])
+        stagingApi.get('/oauth/authorizations/~').reply(404, {id: 'not_found', resource: 'authorization'})
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        await cmd.heroku.logout()
+
+        expect(fs.existsSync(loginStatePath(staging))).to.be.false
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'production@example.com'})
+        stagingApi.done()
       })
 
     test
@@ -512,7 +591,7 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'fresh@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'fresh@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
 
@@ -520,7 +599,7 @@ describe('api_client', () => {
         await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
         expect(accounts).to.deep.equal(['fresh@example.com', 'fresh@example.com'])
-        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'fresh@example.com'})
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'fresh@example.com'})
       })
 
     test
@@ -535,7 +614,7 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'cached@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'cached@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
 
@@ -543,7 +622,7 @@ describe('api_client', () => {
         await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
         expect(getCalls).to.equal(2)
-        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'cached@example.com'})
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'cached@example.com'})
       })
 
     test
@@ -553,13 +632,13 @@ describe('api_client', () => {
           async getAuth() {
             getCalls++
             // Another process logs in as a different account during the second lookup.
-            if (getCalls === 2) await writeLoginState(tmpDir, 'other@example.com')
+            if (getCalls === 2) await writeLoginState(defaultAt(tmpDir), 'other@example.com')
             throw new Error('No auth found')
           },
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
 
@@ -567,7 +646,7 @@ describe('api_client', () => {
         await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
         expect(getCalls).to.equal(2)
-        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'other@example.com'})
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'other@example.com'})
       })
 
     test
@@ -585,13 +664,13 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
 
         await cmd.heroku.getAuthEntry()
         await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
         expect(getCalls).to.equal(2)
-        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'stale@example.com'})
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'stale@example.com'})
       })
 
     test
@@ -612,14 +691,14 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
         const facade = (cmd.heroku as unknown as {
           _login: {login(): Promise<void>};
         })._login
         const login = sinon.stub(facade, 'login').callsFake(async () => {
-          await writeLoginStateCoordinated(tmpDir, 'new@example.com')
+          await writeLoginStateCoordinated(defaultAt(tmpDir), 'new@example.com')
           cmd.heroku.setAuthEntry({account: 'new@example.com', token: 'new-token'})
           loginWriteFinished.resolve()
         })
@@ -633,7 +712,7 @@ describe('api_client', () => {
           releaseDelete.resolve()
           await Promise.all([staleRead, newLogin])
 
-          expect(await readLoginState(tmpDir)).to.deep.equal({account: 'new@example.com'})
+          expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'new@example.com'})
           expect(await cmd.heroku.getAuthEntry()).to.deep.equal({account: 'new@example.com', token: 'new-token'})
         } finally {
           unlink.restore()
@@ -657,11 +736,11 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
         const {_login} = cmd.heroku as unknown as {
-          _login: {createDelegate(): {storage: {writeLoginState(dataDir: string, account: string): Promise<void>}}};
+          _login: {createDelegate(): {storage: {writeLoginState(location: LoginStateLocation, account: string): Promise<void>}}};
         }
         const {storage} = _login.createDelegate()
 
@@ -669,19 +748,19 @@ describe('api_client', () => {
           const staleRead = cmd.heroku.getAuthEntry()
           await deleteStarted.promise
           let newerWriteFinished = false
-          const newerWrite = storage.writeLoginState(tmpDir, 'new@example.com').then(() => {
+          const newerWrite = storage.writeLoginState(defaultAt(tmpDir), 'new@example.com').then(() => {
             newerWriteFinished = true
             cmd.heroku.setAuthEntry({account: 'new@example.com', token: 'new-token'})
           })
           await Promise.resolve()
 
           expect(newerWriteFinished).to.equal(false)
-          expect(await readLoginState(tmpDir)).to.deep.equal({account: 'stale@example.com'})
+          expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'stale@example.com'})
           releaseDelete.resolve()
           await Promise.all([staleRead, newerWrite])
           await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
-          expect(await readLoginState(tmpDir)).to.deep.equal({account: 'new@example.com'})
+          expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'new@example.com'})
           expect(await cmd.heroku.getAuthEntry()).to.deep.equal({account: 'new@example.com', token: 'new-token'})
         } finally {
           releaseDelete.resolve()
@@ -707,25 +786,25 @@ describe('api_client', () => {
             async removeAuth() {},
             async saveAuth() {},
           })
-          await writeLoginStateCoordinated(tmpDir, 'same@example.com')
+          await writeLoginStateCoordinated(defaultAt(tmpDir), 'same@example.com')
           const staleCommand = new Command([], ctx.config)
           staleCommand.config = {...ctx.config, dataDir: tmpDir} as Config
           const newerCommand = new Command([], ctx.config)
           newerCommand.config = {...ctx.config, dataDir: tmpDir} as Config
           const {_login} = newerCommand.heroku as unknown as {
-            _login: {createDelegate(): {storage: {writeLoginState(dataDir: string, account: string): Promise<void>}}};
+            _login: {createDelegate(): {storage: {writeLoginState(location: LoginStateLocation, account: string): Promise<void>}}};
           }
           const {storage} = _login.createDelegate()
 
           const staleRead = staleCommand.heroku.getAuthEntry()
           await lookupStarted.promise
-          await storage.writeLoginState(tmpDir, newerAccount)
+          await storage.writeLoginState(defaultAt(tmpDir), newerAccount)
           newerCommand.heroku.setAuthEntry({account: newerAccount, token: 'new-token'})
           releaseLookup.resolve()
           await staleRead
           await (staleCommand.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
-          expect(await readLoginState(tmpDir)).to.deep.equal({account: newerAccount})
+          expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: newerAccount})
           expect(await newerCommand.heroku.getAuthEntry()).to.deep.equal({account: newerAccount, token: 'new-token'})
         })
     }
@@ -745,7 +824,7 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const prompt = sinon.stub(prompter, 'prompt').callsFake(async questions => {
           const [question] = questions
           return question.name === 'email'
@@ -777,7 +856,7 @@ describe('api_client', () => {
         await Promise.all([externalRead, login])
         expect(getCalls).to.equal(2)
         expect(prompt.called).to.be.true
-        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'new@example.com'})
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'new@example.com'})
         expect(await cmd.heroku.getAuthEntry()).to.deep.equal({account: 'new@example.com', token: 'new-token'})
       })
 
@@ -797,7 +876,7 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
         const facade = (cmd.heroku as unknown as {
@@ -851,14 +930,14 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
 
         try {
           expect(await cmd.heroku.getAuthEntry()).to.be.undefined
           await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
-          expect(await readLoginState(tmpDir)).to.deep.equal({account: 'stale@example.com'})
+          expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'stale@example.com'})
         } finally {
           unlink.restore()
         }
@@ -1105,7 +1184,7 @@ describe('api_client', () => {
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
         cmd.heroku.setAuthEntry({account: undefined, token: 'legacy-token'})
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
 
         try {
           await cmd.heroku.logout()
@@ -1116,7 +1195,7 @@ describe('api_client', () => {
             hosts: ['api.heroku.com', 'git.heroku.com'],
             service: 'heroku-cli',
           }])
-          expect(await readLoginState(tmpDir)).to.deep.equal({account: 'stale@example.com'})
+          expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'stale@example.com'})
         } finally {
           fs.rmSync(tmpDir, {force: true, recursive: true})
         }
@@ -1285,7 +1364,7 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
 
@@ -1376,20 +1455,20 @@ describe('api_client', () => {
           async removeAuth() {},
           async saveAuth() {},
         })
-        await writeLoginState(tmpDir, 'stale@example.com')
+        await writeLoginState(defaultAt(tmpDir), 'stale@example.com')
         const cmd = new Command([], ctx.config)
         cmd.config = {...ctx.config, dataDir: tmpDir} as Config
 
         try {
           const logout = cmd.heroku.logout()
           await lookupStarted.promise
-          await writeLoginState(tmpDir, 'new@example.com')
+          await writeLoginState(defaultAt(tmpDir), 'new@example.com')
           cmd.heroku.setAuthEntry({account: 'new@example.com', token: 'new-token'})
           releaseLookup.resolve()
           await logout
           await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
-          expect(await readLoginState(tmpDir)).to.deep.equal({account: 'new@example.com'})
+          expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'new@example.com'})
           expect(await cmd.heroku.getAuthEntry()).to.deep.equal({account: 'new@example.com', token: 'new-token'})
         } finally {
           releaseLookup.resolve()
