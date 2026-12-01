@@ -91,6 +91,12 @@ export async function getLoginStateRevision(dataDir: string): Promise<LoginState
   }))
 }
 
+/**
+ * Deletes login.json if the revision still matches and `predicate` approves the current state.
+ *
+ * The predicate runs while the coordinator holds the queue for this dataDir, so it must not call
+ * any function in this module for the same dataDir: that call would wait on the predicate forever.
+ */
 export async function deleteLoginStateIf(
   dataDir: string,
   expectedRevision: LoginStateRevision,
@@ -102,6 +108,11 @@ export async function deleteLoginStateIf(
 
     const state = await readLoginState(normalized)
     if (!(await predicate(state))) return false
+
+    // The predicate may be slow, and another process can write login.json while it runs. Read it
+    // again so that a different account written in the meantime is not deleted.
+    const current = await readLoginState(normalized)
+    if (current?.account !== state?.account) return false
 
     return deleteWithRevision(normalized, revision)
   })

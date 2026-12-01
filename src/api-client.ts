@@ -1,6 +1,7 @@
 import type {Config} from '@oclif/core/interfaces'
 
 import {
+  credentialServiceForHost,
   DEFAULT_CREDENTIAL_SERVICE,
   getStorageConfig,
   NativeCredentialNotFoundError,
@@ -29,10 +30,6 @@ import {yubikey} from './yubikey.js'
 
 export const ALLOWED_HEROKU_DOMAINS = Object.freeze(['heroku.com', 'herokai.com', 'herokuspace.com', 'herokudev.com'])
 export const LOCALHOST_DOMAINS = Object.freeze(['localhost', '127.0.0.1'])
-
-function credentialService(): string {
-  return vars.apiHost === 'api.heroku.com' ? 'heroku-cli' : `heroku-cli@${vars.apiHost}`
-}
 
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export namespace APIClient {
@@ -377,7 +374,7 @@ export class APIClient {
           cachedAccount = useLoginState
             ? (await readLoginState(this.config.dataDir))?.account
             : undefined
-          const {account, token} = await getStoredAuth(cachedAccount, vars.apiHost, credentialService())
+          const {account, token} = await getStoredAuth(cachedAccount, vars.apiHost, credentialServiceForHost(vars.apiHost))
           const entry = {account, token}
           if (generation === this._authResolutionGeneration) {
             this._auth = token
@@ -419,7 +416,7 @@ export class APIClient {
         } else if (entry?.token) {
           const results = await Promise.allSettled([
             this._login.logout(entry.token),
-            removeAuth(undefined, [vars.apiHost, vars.httpGitHost], credentialService(), entry.token),
+            removeAuth(undefined, [vars.apiHost, vars.httpGitHost], credentialServiceForHost(vars.apiHost), entry.token),
           ])
           const localFailure = results.slice(1).find(result => result.status === 'rejected')
           if (localFailure?.status === 'rejected') throw localFailure.reason as Error
@@ -541,7 +538,7 @@ export class APIClient {
     if (!loginStatePresent || !loginStateRevision || !this.config.dataDir) return
     // login.json belongs to the default service: login only writes it there. A miss on another
     // service (such as a staging HEROKU_HOST) says nothing about whether that state is stale.
-    if (credentialService() !== DEFAULT_CREDENTIAL_SERVICE) return
+    if (credentialServiceForHost(vars.apiHost) !== DEFAULT_CREDENTIAL_SERVICE) return
     const cleanup = async () => {
       await deleteLoginStateIf(this.config.dataDir, loginStateRevision, async current => {
         const stateMatches = account === undefined ? current === undefined : current?.account === account
@@ -567,7 +564,7 @@ export class APIClient {
   /** Whether the stored credential is still missing. Any other failure counts as present, so cleanup keeps the state. */
   private async storedCredentialMissing(account: string | undefined): Promise<boolean> {
     try {
-      await getStoredAuth(account, vars.apiHost, credentialService())
+      await getStoredAuth(account, vars.apiHost, credentialServiceForHost(vars.apiHost))
       return false
     } catch (error) {
       return this.isMissingCredentialError(error)

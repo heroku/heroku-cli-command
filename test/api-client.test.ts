@@ -547,6 +547,54 @@ describe('api_client', () => {
       })
 
     test
+      .it('keeps login.json when another account is written while the credential is checked again', async ctx => {
+        let getCalls = 0
+        setCredentialManagerProvider({
+          async getAuth() {
+            getCalls++
+            // Another process logs in as a different account during the second lookup.
+            if (getCalls === 2) await writeLoginState(tmpDir, 'other@example.com')
+            throw new Error('No auth found')
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(tmpDir, 'stale@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        await cmd.heroku.getAuthEntry()
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        expect(getCalls).to.equal(2)
+        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'other@example.com'})
+      })
+
+    test
+      .it('keeps login.json when auth changes while the credential is checked again', async ctx => {
+        let getCalls = 0
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+        setCredentialManagerProvider({
+          async getAuth() {
+            getCalls++
+            // A newer auth generation starts during the second lookup.
+            if (getCalls === 2) cmd.heroku.auth = 'newer-token'
+            throw new Error('No auth found')
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(tmpDir, 'stale@example.com')
+
+        await cmd.heroku.getAuthEntry()
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        expect(getCalls).to.equal(2)
+        expect(await readLoginState(tmpDir)).to.deep.equal({account: 'stale@example.com'})
+      })
+
+    test
       .it('finishes stale login-state cleanup before a newer login writes login.json', async ctx => {
         const deleteStarted = deferred()
         const loginWriteFinished = deferred()
