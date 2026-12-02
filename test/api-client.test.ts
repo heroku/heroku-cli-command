@@ -1551,13 +1551,11 @@ describe('api_client', () => {
 
   describe('with HEROKU_HOST', () => {
     test
-      .it('rejects invalid HEROKU_HOST and uses default API', async ctx => {
+      .it('rejects an invalid HEROKU_HOST instead of sending the token to another host', async ctx => {
         process.env.HEROKU_HOST = 'http://bogus-server.com'
-        api = nock('https://api.heroku.com') // Should fallback to default
-        api.get('/apps').reply(200, [{name: 'myapp'}])
 
         const cmd = new Command([], ctx.config)
-        await cmd.heroku.get('/apps')
+        expect(() => cmd.heroku).to.throw('HEROKU_HOST must use https:// unless it points at localhost')
       })
 
     test

@@ -1,20 +1,22 @@
+import {resolveServiceBaseUrl} from '@heroku/heroku-fetch'
 import {ux} from '@oclif/core/ux'
 import * as url from 'node:url'
 
 import {ALLOWED_HEROKU_DOMAINS, LOCALHOST_DOMAINS} from './api-client.js'
 
 export class Vars {
+  /** The host of {@link apiUrl}, which credentials are saved and looked up under. */
   get apiHost(): string {
-    if (this.host.startsWith('http')) {
-      const u = url.parse(this.host)
-      if (u.host) return u.host
-    }
-
-    return `api.${this.host}`
+    return new URL(this.apiUrl).host
   }
 
+  /**
+   * The Platform API URL. heroku-fetch owns the rule (`HEROKU_PLATFORM_HOST`, then `HEROKU_API_URL`, then
+   * `HEROKU_HOST`), so the CLI, its credentials, and SDK clients created without a `baseUrl` all use the same host.
+   * Throws, naming the variable, if it holds a host that isn't a Heroku or loopback host.
+   */
   get apiUrl(): string {
-    return this.host.startsWith('http') ? this.host : `https://api.${this.host}`
+    return resolveServiceBaseUrl('platform')
   }
 
   get envGitHost(): string | undefined {
@@ -43,6 +45,10 @@ export class Vars {
     return [`git@${this.gitHost}:`, `ssh://git@${this.gitHost}/`, `https://${this.httpGitHost}/`]
   }
 
+  /**
+   * The `HEROKU_HOST` environment domain, used for the Git and container registry hosts. The API host comes from
+   * heroku-fetch instead (see {@link apiUrl}). Moving the Git host rule to heroku-fetch is W-25110397.
+   */
   get host(): string {
     const {envHost} = this
 
