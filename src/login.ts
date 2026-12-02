@@ -144,7 +144,6 @@ export class Login {
         },
       },
       config: {
-        apiHost: vars.apiHost,
         apiUrl: vars.apiUrl,
         dataDir: remoteOnly ? undefined : this.config.dataDir,
         gitHost: vars.credentialGitHost,

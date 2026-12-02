@@ -7,7 +7,7 @@
     "url": "https://github.com/heroku/heroku-cli-command/issues"
   },
   "dependencies": {
-    "@heroku/heroku-credential-manager": "^0.3.1",
+    "@heroku/heroku-credential-manager": "^0.4.0",
     "@heroku/heroku-fetch": "^0.5.1",
     "@heroku/http-call": "5.5.2",
     "@heroku/js-blanket": "^1.4.0",
