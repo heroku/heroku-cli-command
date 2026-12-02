@@ -14,6 +14,7 @@ import {fileURLToPath} from 'node:url'
 import type {CompletionContext} from '../../src/completion-types.js'
 
 import {
+  accountCacheKey,
   AddonCompletion,
   AppCompletion,
   BuildpackCompletion,
@@ -29,7 +30,7 @@ import {
   RegionCompletion,
   ReleaseCompletion,
   RemoteCompletion,
-  resetCompletionAuthClient,
+  resetCompletionAuth,
   RoleCompletion,
   ScopeCompletion,
   SpaceCompletion,
@@ -37,8 +38,10 @@ import {
   StageCompletion,
   TeamCompletion,
 } from '../../src/completions.js'
+import {setCredentialManagerProvider} from '../../src/credential-manager.js'
 import {
   restoreCredentialManagerStub,
+  stubCredentialManager,
   stubCredentialManagerWithNoCredentials,
 } from '../helpers/credential-manager-stub.js'
 import {mockSDKPlatform} from '../helpers/mock-sdk.js'
@@ -231,9 +234,9 @@ describe('autocomplete completion sources', function () {
   })
 
   describe('when the user is not logged in', function () {
-    // The memoized authed client is process-wide, so earlier specs leave a
-    // resolved (authed) client behind. Reset it, point the credential manager at
-    // "no credentials" (APIClient.getAuth → undefined), and clear any ambient
+    // The memoized token is process-wide, so earlier specs leave a resolved
+    // token behind. Reset it, point the credential manager at "no credentials"
+    // (the stored lookup resolves `found: false`), and clear any ambient
     // HEROKU_API_KEY so auth genuinely resolves to nothing on this run. The auth
     // path short-circuits before any network, so no platform stub is needed.
     let savedApiKey: string | undefined
@@ -241,13 +244,13 @@ describe('autocomplete completion sources', function () {
     beforeEach(function () {
       savedApiKey = process.env.HEROKU_API_KEY
       delete process.env.HEROKU_API_KEY
-      resetCompletionAuthClient()
+      resetCompletionAuth()
       stubCredentialManagerWithNoCredentials()
     })
 
     afterEach(function () {
       restoreCredentialManagerStub()
-      resetCompletionAuthClient()
+      resetCompletionAuth()
       if (savedApiKey === undefined) delete process.env.HEROKU_API_KEY
       else process.env.HEROKU_API_KEY = savedApiKey
     })
@@ -260,6 +263,59 @@ describe('autocomplete completion sources', function () {
       // No platform stub registered: the auth short-circuit returns [] before any
       // request. If it did not, the globally-disabled net would throw instead.
       expect(await StackCompletion.options(ctx)).to.deep.equal([])
+    })
+  })
+
+  describe('auth resolution', function () {
+    const savedEnv: Record<string, string | undefined> = {}
+    const envNames = ['HEROKU_API_KEY', 'HEROKU_API_URL', 'HEROKU_HOST', 'HEROKU_PLATFORM_HOST']
+    let lookups: Array<{account: string | undefined; host: string; service: string | undefined}>
+
+    beforeEach(function () {
+      for (const name of envNames) {
+        savedEnv[name] = process.env[name]
+        Reflect.deleteProperty(process.env, name)
+      }
+
+      lookups = []
+      setCredentialManagerProvider({
+        async getAuth(account, host, service) {
+          lookups.push({account, host, service})
+          return {account: 'staging@example.com', token: 'stored-token'}
+        },
+        async removeAuth() {},
+        async saveAuth() {},
+      })
+      resetCompletionAuth()
+    })
+
+    afterEach(function () {
+      stubCredentialManager()
+      resetCompletionAuth()
+      for (const name of envNames) {
+        if (savedEnv[name] === undefined) Reflect.deleteProperty(process.env, name)
+        else process.env[name] = savedEnv[name]
+      }
+    })
+
+    it('looks the stored credential up once, under the API host and its credential service', async function () {
+      process.env.HEROKU_HOST = 'staging.herokudev.com'
+
+      const [appKey, teamKey] = await Promise.all([AppCompletion.cacheKey!(ctx), TeamCompletion.cacheKey!(ctx)])
+
+      expect(appKey).to.match(/^app@api\.staging\.herokudev\.com#[\da-f]{12}$/)
+      expect(teamKey).to.match(/^team@api\.staging\.herokudev\.com#[\da-f]{12}$/)
+      expect(lookups).to.have.length(1)
+      expect(lookups[0]).to.include({host: 'api.staging.herokudev.com', service: 'heroku-cli@api.staging.herokudev.com'})
+    })
+
+    it('uses HEROKU_API_KEY without reading stored credentials', async function () {
+      process.env.HEROKU_API_KEY = 'env-token'
+
+      const key = await AppCompletion.cacheKey!(ctx)
+
+      expect(key).to.equal(accountCacheKey('app', 'api.heroku.com', 'env-token'))
+      expect(lookups).to.deep.equal([])
     })
   })
 
