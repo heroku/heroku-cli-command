@@ -505,6 +505,36 @@ describe('api_client', () => {
       })
 
     test
+      .it('uses one host for the request, the credential lookup, and the login state under HEROKU_PLATFORM_HOST', async ctx => {
+        process.env.HEROKU_HOST = 'staging.heroku.com'
+        process.env.HEROKU_PLATFORM_HOST = 'api.platform.herokudev.com'
+        const service = 'heroku-cli@api.platform.herokudev.com'
+        const received: Array<{account: string | undefined; host: string; service: string | undefined}> = []
+        setCredentialManagerProvider({
+          async getAuth(account, host, service) {
+            received.push({account, host, service})
+            return {account: account ?? 'fallback@example.com', token: 'platform-token'}
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState({dataDir: tmpDir, service: STAGING_SERVICE}, 'staging@example.com')
+        await writeLoginState({dataDir: tmpDir, service}, 'platform@example.com')
+        const platformApi = nock('https://api.platform.herokudev.com')
+          .get('/apps')
+          .matchHeader('authorization', 'Bearer platform-token')
+          .reply(200, [{name: 'myapp'}])
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        const {body} = await cmd.heroku.get('/apps')
+
+        expect(body).to.deep.equal([{name: 'myapp'}])
+        expect(received).to.deep.equal([{account: 'platform@example.com', host: 'api.platform.herokudev.com', service}])
+        platformApi.done()
+      })
+
+    test
       .it('does not pass the login.json account to a custom HEROKU_HOST without its own state', async ctx => {
         process.env.HEROKU_HOST = 'staging.heroku.com'
         const received: Array<string | undefined> = []
@@ -600,6 +630,33 @@ describe('api_client', () => {
 
         expect(accounts).to.deep.equal(['fresh@example.com', 'fresh@example.com'])
         expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'fresh@example.com'})
+      })
+
+    test
+      .it('checks the stored credential again under the custom HEROKU_HOST service before cleanup', async ctx => {
+        process.env.HEROKU_HOST = 'staging.heroku.com'
+        const lookups: Array<{account: string | undefined; host: string; service: string | undefined}> = []
+        setCredentialManagerProvider({
+          async getAuth(account, host, service) {
+            lookups.push({account, host, service})
+            // Another process logs in between the miss and the cleanup.
+            if (lookups.length === 1) throw new Error('No auth found')
+            return {account: 'fresh@example.com', token: 'fresh-token'}
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        const staging = {dataDir: tmpDir, service: STAGING_SERVICE}
+        await writeLoginState(staging, 'fresh@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        await cmd.heroku.getAuthEntry()
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
+        const lookup = {account: 'fresh@example.com', host: 'api.staging.heroku.com', service: STAGING_SERVICE}
+        expect(lookups).to.deep.equal([lookup, lookup])
+        expect(await readLoginState(staging)).to.deep.equal({account: 'fresh@example.com'})
       })
 
     test

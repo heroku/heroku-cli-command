@@ -29,7 +29,8 @@ function normalizedLocation({dataDir, service}: LoginStateLocation): LoginStateL
   return {dataDir: path.resolve(dataDir), service}
 }
 
-async function loginStateExists(location: LoginStateLocation): Promise<boolean | undefined> {
+/** Whether the login state file exists, or `undefined` when that can't be determined (an error other than ENOENT). */
+export async function loginStateExists(location: LoginStateLocation): Promise<boolean | undefined> {
   try {
     await access(loginStatePath(location))
     return true

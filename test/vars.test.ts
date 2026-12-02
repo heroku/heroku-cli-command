@@ -94,7 +94,7 @@ describe('vars', () => {
     expect(vars.apiHost).to.equal('api.platform.herokudev.com:8443')
   })
 
-  it('names a credential Git host only when the API comes from HEROKU_HOST or HEROKU_GIT_HOST is set', () => {
+  it('names a credential Git host only when it is in the same environment as the API host', () => {
     expect(vars.credentialGitHost).to.equal('git.heroku.com')
     process.env.HEROKU_HOST = 'staging.heroku.com'
     expect(vars.credentialGitHost).to.equal('git.staging.heroku.com')
@@ -108,6 +108,25 @@ describe('vars', () => {
       process.env.HEROKU_GIT_HOST = 'git.staging.herokudev.com'
       expect(vars.credentialGitHost, name).to.equal('git.staging.herokudev.com')
     }
+  })
+
+  it('keeps the credential Git host when an API override names the same environment', () => {
+    for (const name of ['HEROKU_API_URL', 'HEROKU_PLATFORM_HOST']) {
+      process.env = {[name]: 'https://api.heroku.com'}
+      expect(vars.credentialGitHost, name).to.equal('git.heroku.com')
+      process.env = {HEROKU_HOST: 'staging.herokudev.com', [name]: 'https://API.staging.herokudev.com'}
+      expect(vars.credentialGitHost, name).to.equal('git.staging.herokudev.com')
+    }
+  })
+
+  it('pairs loopback Git and API hosts', () => {
+    process.env.HEROKU_HOST = 'http://localhost:5000'
+    expect(vars.credentialGitHost).to.equal('localhost:5000')
+    process.env.HEROKU_HOST = 'localhost:5000'
+    expect(vars.credentialGitHost).to.equal('git.localhost:5000')
+    process.env.HEROKU_HOST = 'http://[::1]:5000'
+    expect(vars.apiHost).to.equal('[::1]:5000')
+    expect(vars.credentialGitHost).to.equal('[::1]:5000')
   })
 
   it('respects legitimate HEROKU_HOST as url', () => {

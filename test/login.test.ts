@@ -583,6 +583,33 @@ describe('Login facade', () => {
     expect(calls.remove).to.deep.equal([['logout@example.com', ['api.heroku.com', 'git.heroku.com'], 'heroku-cli', 'logout-token']])
   })
 
+  for (const [apiUrl, apiHost, hosts] of [
+    ['https://api.staging.herokudev.com', 'api.staging.herokudev.com', ['api.staging.herokudev.com']],
+    ['https://api.heroku.com', 'api.heroku.com', ['api.heroku.com', 'git.heroku.com']],
+  ] as const) {
+    test.it(`saves and removes the credential under ${hosts.join(' and ')} for HEROKU_API_URL=${apiUrl}`, async ctx => {
+      process.env.HEROKU_API_URL = apiUrl
+      const service = apiHost === 'api.heroku.com' ? 'heroku-cli' : `heroku-cli@${apiHost}`
+      sinon.stub(prompter, 'prompt').callsFake(async (questions: Array<{name: string}>) => (
+        questions[0].name === 'email' ? {email: 'new@example.com'} : {password: 'password'}
+      ))
+      const calls = provider()
+      nock(apiUrl)
+        .post('/oauth/authorizations')
+        .reply(200, {access_token: {token: 'new-token'}, user: {email: 'new@example.com'}})
+        .delete('/oauth/sessions/~').reply(200, {})
+        .get('/oauth/authorizations').reply(200, [])
+        .get('/oauth/authorizations/~').reply(404, {id: 'not_found', resource: 'authorization'})
+      const cmd = new Command([], ctx.config)
+
+      await cmd.heroku.login({method: 'interactive'})
+      await new Login(ctx.config, cmd.heroku).logoutEntry({account: 'new@example.com', token: 'new-token'})
+
+      expect(calls.save).to.deep.equal([['new@example.com', 'new-token', hosts, service]])
+      expect(calls.remove).to.deep.equal([['new@example.com', hosts, service, 'new-token']])
+    })
+  }
+
   test.it('uses narrow remote-only logout for an account-less environment token', async ctx => {
     const calls = provider()
     nock('https://api.heroku.com')

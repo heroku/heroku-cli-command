@@ -1,7 +1,7 @@
 import type {Config} from '@oclif/core/interfaces'
 import type {ChildProcess} from 'node:child_process'
 
-import {getStorageConfig, readLoginState} from '@heroku/heroku-credential-manager'
+import {nativeStorageSelected, readLoginState} from '@heroku/heroku-credential-manager'
 import {
   Login as CredentialManagerLogin,
   type LoginOptions as CredentialManagerLoginOptions,
@@ -122,9 +122,7 @@ export class Login {
         if (!entry.account?.trim() || !entry.token?.trim()) throw new Error('Stored credential is incomplete')
         return {account: entry.account, token: entry.token}
       },
-      hasNativeStorage() {
-        return Boolean(getStorageConfig().credentialStore)
-      },
+      hasNativeStorage: nativeStorageSelected,
       readLoginState,
       removeAuth: remoteOnly ? async () => {} : removeAuth,
       saveAuth: remoteOnly ? async () => {} : saveAuth,

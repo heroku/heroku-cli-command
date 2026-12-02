@@ -14,10 +14,11 @@ import {vars} from './vars.js'
 export const oneDay = 60 * 60 * 24
 
 /**
- * Hard upper bound (ms) on any single completion's API work. A TAB must never
- * freeze the shell: the SDK otherwise defaults to a 30s-per-attempt timeout with
- * retries, and a stale network could block for well over a minute. We abort the
- * request after this deadline and offer nothing instead.
+ * Upper bound (ms) on each asynchronous step of a completion: the auth lookup
+ * and each API request. The SDK otherwise defaults to a 30s-per-attempt timeout
+ * with retries, so a stale network could block a TAB for well over a minute. We
+ * abort after this deadline and offer nothing instead. A synchronous keychain
+ * read blocks the event loop, so it isn't covered.
  */
 const COMPLETION_TIMEOUT_MS = 2500
 
@@ -33,10 +34,10 @@ const COMPLETION_TIMEOUT_MS = 2500
 let tokenPromise: Promise<string | undefined> | undefined
 
 /**
- * Race a promise against the completion deadline. Auth resolution reads the
- * keychain / netrc, which can occasionally block (a locked macOS keychain, a
- * stale network mount); a TAB must never hang on it, so we cap the wait and let
- * the call sites treat an overrun as "no auth" — offer nothing rather than freeze.
+ * Race a promise against the completion deadline, so a slow netrc read (a stale
+ * network mount, say) is treated as "no auth" rather than hanging the TAB. This
+ * can't interrupt a synchronous call: the platform keychain helpers run with
+ * `spawnSync`, and the timer only fires once they return.
  */
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout>
@@ -70,14 +71,15 @@ async function lookUpToken(ctx: CompletionContext): Promise<string | undefined> 
   return auth.found ? auth.token : undefined
 }
 
+/**
+ * The auth token, or `undefined` when the user is not logged in or the lookup
+ * failed or timed out. Never rejects. A failure is memoized like a success, so
+ * `cacheKey` and `options` see the same token: retrying in `options` could
+ * otherwise cache one account's values under the anonymous key. Each TAB is a
+ * new process, so the next one looks again.
+ */
 async function completionToken(ctx: CompletionContext): Promise<string | undefined> {
-  // Bound auth resolution by the completion deadline, and clear the memo if it
-  // rejects (timeout or error) so a later TAB can retry — a cached rejected
-  // promise would otherwise wedge every subsequent completion in this process.
-  tokenPromise ??= withTimeout(lookUpToken(ctx), COMPLETION_TIMEOUT_MS).catch((error: unknown) => {
-    tokenPromise = undefined
-    throw error
-  })
+  tokenPromise ??= withTimeout(lookUpToken(ctx), COMPLETION_TIMEOUT_MS).catch(() => undefined)
   return tokenPromise
 }
 
@@ -91,16 +93,24 @@ export function resetCompletionAuth(): void {
 }
 
 /**
- * The auth token, or `undefined` when the user is not logged in (or auth
- * resolution failed/timed out). A `cacheKey` must never throw, or the host's TAB
- * handler errors instead of simply offering an un-partitioned (anon) key.
+ * `vars.apiHost` for a cache key, or a fixed placeholder when a host variable is
+ * invalid. A `cacheKey` must never throw, or the host's TAB handler errors
+ * instead of offering nothing; `options` fails the same way and returns `[]`.
  */
-async function resolveToken(ctx: CompletionContext): Promise<string | undefined> {
+function completionHost(): string {
   try {
-    return await completionToken(ctx)
+    return vars.apiHost
   } catch {
-    return undefined
+    return 'invalid-host'
   }
+}
+
+async function accountKey(kind: string, ctx: CompletionContext): Promise<string> {
+  return accountCacheKey(kind, completionHost(), await completionToken(ctx))
+}
+
+function hostKey(kind: string): string {
+  return hostCacheKey(kind, completionHost())
 }
 
 /**
@@ -210,43 +220,43 @@ export function hostCacheKey(kind: string, host: string): string {
 
 export const AppCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: async ctx => accountCacheKey('app', vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('app', ctx),
   options: async ctx => listNames(ctx, async platform => platform.app.listOwnedAndCollaborated('~')),
 }
 
 export const TeamCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: async ctx => accountCacheKey('team', vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('team', ctx),
   options: async ctx => listNames(ctx, async platform => platform.team.list()),
 }
 
 export const PipelineCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: async ctx => accountCacheKey('pipeline', vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('pipeline', ctx),
   options: async ctx => listNames(ctx, async platform => platform.pipeline.list()),
 }
 
 export const SpaceCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: async ctx => accountCacheKey('space', vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('space', ctx),
   options: async ctx => listNames(ctx, async platform => platform.space.list()),
 }
 
 export const RegionCompletion: Completion = {
   cacheDuration: oneDay * 7,
-  cacheKey: () => hostCacheKey('region', vars.apiHost),
+  cacheKey: () => hostKey('region'),
   options: async ctx => listNames(ctx, async platform => platform.region.list()),
 }
 
 export const StackCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: () => hostCacheKey('stack', vars.apiHost),
+  cacheKey: () => hostKey('stack'),
   options: async ctx => listNames(ctx, async platform => platform.stack.list()),
 }
 
 export const DynoSizeCompletion: Completion = {
   cacheDuration: oneDay * 90,
-  cacheKey: async ctx => accountCacheKey('dynosize', vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('dynosize', ctx),
   options: async ctx => listNames(ctx, async platform => platform.dynoSize.list(), names => names.map(name => name.toLowerCase())),
 }
 
@@ -263,7 +273,7 @@ export const DynoSizeCompletion: Completion = {
  */
 export const DynoCompletion: Completion = {
   cacheDuration: 60,
-  cacheKey: async ctx => accountCacheKey(`dyno:${ctx.app ?? ''}`, vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey(`dyno:${ctx.app ?? ''}`, ctx),
   options: async ctx => (ctx.app ? listNames(ctx, async platform => platform.dyno.list(ctx.app!)) : Promise.resolve([])),
 }
 
@@ -278,7 +288,7 @@ export const DynoCompletion: Completion = {
  */
 export const AddonCompletion: Completion = {
   cacheDuration: 60 * 10,
-  cacheKey: async ctx => accountCacheKey(`addon:${ctx.app ?? ''}`, vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey(`addon:${ctx.app ?? ''}`, ctx),
   options: async ctx =>
     listNames(ctx, async platform => (ctx.app ? platform.addOn.listByApp(ctx.app) : platform.addOn.list())),
 }
@@ -294,7 +304,7 @@ export const AddonCompletion: Completion = {
 const MAX_RELEASE_COMPLETIONS = 100
 export const ReleaseCompletion: Completion = {
   cacheDuration: 60,
-  cacheKey: async ctx => accountCacheKey(`release:${ctx.app ?? ''}`, vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey(`release:${ctx.app ?? ''}`, ctx),
   async options(ctx) {
     if (!ctx.app) return []
     // Ask for only the newest page, descending. A caller-supplied `Range` header
@@ -326,7 +336,7 @@ export const ReleaseCompletion: Completion = {
  */
 export const ConfigVarCompletion: Completion = {
   cacheDuration: 60,
-  cacheKey: async ctx => accountCacheKey(`configvar:${ctx.app ?? ''}`, vars.apiHost, await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey(`configvar:${ctx.app ?? ''}`, ctx),
   async options(ctx) {
     if (!ctx.app) return []
     const config = await withPlatform(ctx, async platform => platform.configVar.infoForApp(ctx.app!))

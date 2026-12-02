@@ -1,7 +1,9 @@
+import {credentialServiceForHost, loginStatePath, writeLoginState} from '@heroku/heroku-credential-manager'
 import {Config} from '@oclif/core'
 import {expect} from 'chai'
 import {execFileSync} from 'node:child_process'
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -10,6 +12,7 @@ import {
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
+import sinon from 'sinon'
 
 import type {CompletionContext} from '../../src/completion-types.js'
 
@@ -47,6 +50,18 @@ import {
 import {mockSDKPlatform} from '../helpers/mock-sdk.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const TEST_PLATFORM = process.platform === 'win32' ? 'win32' : 'darwin'
+
+/** Environment variables that change which host, credential, or store a completion uses. */
+const AUTH_ENV = [
+  'HEROKU_API_KEY',
+  'HEROKU_API_TOKEN',
+  'HEROKU_API_URL',
+  'HEROKU_GIT_HOST',
+  'HEROKU_HOST',
+  'HEROKU_NETRC_WRITE',
+  'HEROKU_PLATFORM_HOST',
+]
 
 /** Shapes a list of names into the `{name}` records the SDK list calls return. */
 const named = (names: string[]) => names.map(name => ({name}))
@@ -63,10 +78,38 @@ describe('autocomplete completion sources', function () {
 
   let config: Config
   let ctx: CompletionContext
+  let dataDir: string
+  const savedEnv: Record<string, string | undefined> = {}
 
   before(async function () {
-    config = await Config.load(path.resolve(__dirname, '..', '..'))
+    // A scratch dataDir, so no spec reads or writes the developer's login state.
+    dataDir = mkdtempSync(path.join(tmpdir(), 'completion-sources-'))
+    const loaded = await Config.load(path.resolve(__dirname, '..', '..'))
+    config = Object.create(loaded, {dataDir: {value: dataDir}}) as Config
     ctx = {config}
+  })
+
+  after(function () {
+    rmSync(dataDir, {force: true, recursive: true})
+  })
+
+  // The memoized token is process-wide and every lookup reads these variables, so
+  // each spec starts from a clean environment and a fresh memo.
+  beforeEach(function () {
+    for (const name of AUTH_ENV) {
+      savedEnv[name] = process.env[name]
+      Reflect.deleteProperty(process.env, name)
+    }
+
+    resetCompletionAuth()
+  })
+
+  afterEach(function () {
+    resetCompletionAuth()
+    for (const name of AUTH_ENV) {
+      if (savedEnv[name] === undefined) Reflect.deleteProperty(process.env, name)
+      else process.env[name] = savedEnv[name]
+    }
   })
 
   describe('static completions (fixed value sets, no auth, no I/O)', function () {
@@ -234,25 +277,15 @@ describe('autocomplete completion sources', function () {
   })
 
   describe('when the user is not logged in', function () {
-    // The memoized token is process-wide, so earlier specs leave a resolved
-    // token behind. Reset it, point the credential manager at "no credentials"
-    // (the stored lookup resolves `found: false`), and clear any ambient
-    // HEROKU_API_KEY so auth genuinely resolves to nothing on this run. The auth
-    // path short-circuits before any network, so no platform stub is needed.
-    let savedApiKey: string | undefined
-
+    // Point the credential manager at "no credentials" (the stored lookup
+    // resolves `found: false`). The auth path short-circuits before any network,
+    // so no platform stub is needed.
     beforeEach(function () {
-      savedApiKey = process.env.HEROKU_API_KEY
-      delete process.env.HEROKU_API_KEY
-      resetCompletionAuth()
       stubCredentialManagerWithNoCredentials()
     })
 
     afterEach(function () {
       restoreCredentialManagerStub()
-      resetCompletionAuth()
-      if (savedApiKey === undefined) delete process.env.HEROKU_API_KEY
-      else process.env.HEROKU_API_KEY = savedApiKey
     })
 
     it('SDK-backed completions offer nothing instead of erroring', async function () {
@@ -267,35 +300,27 @@ describe('autocomplete completion sources', function () {
   })
 
   describe('auth resolution', function () {
-    const savedEnv: Record<string, string | undefined> = {}
-    const envNames = ['HEROKU_API_KEY', 'HEROKU_API_URL', 'HEROKU_HOST', 'HEROKU_PLATFORM_HOST']
-    let lookups: Array<{account: string | undefined; host: string; service: string | undefined}>
+    type Lookup = {account: string | undefined; host: string; service: string | undefined}
+    let lookups: Lookup[]
+    let lookUp: (lookup: Lookup) => Promise<{account: string; token: string}>
 
     beforeEach(function () {
-      for (const name of envNames) {
-        savedEnv[name] = process.env[name]
-        Reflect.deleteProperty(process.env, name)
-      }
-
       lookups = []
+      lookUp = async () => ({account: 'staging@example.com', token: 'stored-token'})
       setCredentialManagerProvider({
         async getAuth(account, host, service) {
-          lookups.push({account, host, service})
-          return {account: 'staging@example.com', token: 'stored-token'}
+          const lookup = {account, host, service}
+          lookups.push(lookup)
+          return lookUp(lookup)
         },
         async removeAuth() {},
         async saveAuth() {},
       })
-      resetCompletionAuth()
     })
 
     afterEach(function () {
+      sinon.restore()
       stubCredentialManager()
-      resetCompletionAuth()
-      for (const name of envNames) {
-        if (savedEnv[name] === undefined) Reflect.deleteProperty(process.env, name)
-        else process.env[name] = savedEnv[name]
-      }
     })
 
     it('looks the stored credential up once, under the API host and its credential service', async function () {
@@ -316,6 +341,86 @@ describe('autocomplete completion sources', function () {
 
       expect(key).to.equal(accountCacheKey('app', 'api.heroku.com', 'env-token'))
       expect(lookups).to.deep.equal([])
+    })
+
+    it('builds a placeholder key, and offers nothing, when a host variable is invalid', async function () {
+      process.env.HEROKU_HOST = 'api.staging.herokudev.com'
+
+      expect(await AppCompletion.cacheKey!(ctx)).to.equal('app@invalid-host#anon')
+      expect(await RegionCompletion.cacheKey!(ctx)).to.equal('region@invalid-host')
+      expect(await AppCompletion.options(ctx)).to.deep.equal([])
+      expect(lookups).to.deep.equal([])
+    })
+
+    describe('with a native credential store', function () {
+      const host = 'api.staging.herokudev.com'
+      const location = () => ({dataDir, service: credentialServiceForHost(host)})
+
+      beforeEach(async function () {
+        sinon.stub(process, 'platform').value(TEST_PLATFORM)
+        process.env.HEROKU_HOST = 'staging.herokudev.com'
+        await writeLoginState(location(), 'staging@example.com')
+      })
+
+      afterEach(function () {
+        rmSync(loginStatePath(location()), {force: true})
+      })
+
+      it('looks up the account named in the login state for the API host', async function () {
+        await AppCompletion.cacheKey!(ctx)
+
+        expect(lookups).to.deep.equal([{account: 'staging@example.com', host, service: credentialServiceForHost(host)}])
+      })
+
+      it('leaves stale login state in place: only commands clean it up', async function () {
+        lookUp = async () => {
+          throw new Error('No auth found')
+        }
+
+        const statePath = loginStatePath(location())
+
+        expect(await AppCompletion.cacheKey!(ctx)).to.equal(`app@${host}#anon`)
+        expect(existsSync(statePath)).to.equal(true)
+      })
+    })
+
+    it('does not print the HEROKU_API_TOKEN warning', async function () {
+      process.env.HEROKU_API_TOKEN = 'misnamed-token'
+      const stderr = sinon.stub(process.stderr, 'write').returns(true)
+
+      try {
+        await AppCompletion.cacheKey!(ctx)
+      } finally {
+        stderr.restore()
+      }
+
+      expect(stderr.called).to.equal(false)
+    })
+
+    it('reuses a failed lookup, so cacheKey and options agree on the anonymous key', async function () {
+      let calls = 0
+      lookUp = async () => {
+        calls++
+        if (calls === 1) throw new Error('keychain unavailable')
+        return {account: 'staging@example.com', token: 'stored-token'}
+      }
+
+      expect(await AppCompletion.cacheKey!(ctx)).to.equal('app@api.heroku.com#anon')
+      expect(await AppCompletion.options(ctx)).to.deep.equal([])
+      expect(lookups).to.have.length(1)
+
+      resetCompletionAuth()
+      expect(await AppCompletion.cacheKey!(ctx)).to.equal(accountCacheKey('app', 'api.heroku.com', 'stored-token'))
+    })
+
+    it('gives up on a lookup that outlasts the completion deadline', async function () {
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+      lookUp = async () => new Promise(() => {})
+
+      const key = AppCompletion.cacheKey!(ctx)
+      await clock.tickAsync(2500)
+
+      expect(await key).to.equal('app@api.heroku.com#anon')
     })
   })
 

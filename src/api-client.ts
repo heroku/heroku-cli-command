@@ -2,22 +2,21 @@ import type {Config} from '@oclif/core/interfaces'
 
 import {
   credentialServiceForHost,
-  getStorageConfig,
+  isMissingCredentialError,
   type LoginStateLocation,
-  loginStatePath,
-  NativeCredentialNotFoundError,
+  nativeStorageSelected,
   readLoginState,
 } from '@heroku/heroku-credential-manager'
 import {HTTP, HTTPError, type HTTPRequestOptions} from '@heroku/http-call'
 import {CLIError, warn} from '@oclif/core/errors'
 import {ux} from '@oclif/core/ux'
 import debug from 'debug'
-import {access} from 'node:fs/promises'
 
 import {type AuthEntry, getAuth as getStoredAuth, removeAuth} from './credential-manager.js'
 import {
   deleteLoginStateIf,
   getLoginStateRevision,
+  loginStateExists,
   type LoginStateRevision,
 } from './login-state-coordinator.js'
 import {Login} from './login.js'
@@ -29,7 +28,7 @@ import {vars} from './vars.js'
 import {yubikey} from './yubikey.js'
 
 export const ALLOWED_HEROKU_DOMAINS = Object.freeze(['heroku.com', 'herokai.com', 'herokuspace.com', 'herokudev.com'])
-export const LOCALHOST_DOMAINS = Object.freeze(['localhost', '127.0.0.1'])
+export const LOCALHOST_DOMAINS = Object.freeze(['localhost', '127.0.0.1', '[::1]'])
 
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export namespace APIClient {
@@ -361,16 +360,15 @@ export class APIClient {
     if (!this._storedAuthPromise) {
       const generation = this._authResolutionGeneration
       const storedAuthPromise = (async (): Promise<AuthEntry | undefined> => {
-        const {credentialStore} = getStorageConfig()
         // Login state is only written alongside a native credential store.
-        const location = credentialStore ? this.loginStateLocation() : undefined
+        const location = nativeStorageSelected() ? this.loginStateLocation() : undefined
         let cachedAccount: string | undefined
         let loginStatePresent = false
         let loginStateRevision: LoginStateRevision | undefined
         try {
           if (location) {
             loginStateRevision = await getLoginStateRevision(location)
-            loginStatePresent = await this.loginStateExists(location)
+            loginStatePresent = (await loginStateExists(location)) === true
             cachedAccount = (await readLoginState(location))?.account
           }
 
@@ -384,7 +382,7 @@ export class APIClient {
 
           return entry
         } catch (error) {
-          if (!this.isMissingCredentialError(error)) throw error
+          if (!isMissingCredentialError(error)) throw error
 
           if (location && loginStatePresent && loginStateRevision && generation === this._authResolutionGeneration) {
             this.scheduleStaleLoginStateCleanup(location, loginStateRevision, cachedAccount, generation)
@@ -507,21 +505,6 @@ export class APIClient {
     })
   }
 
-  private isMissingCredentialError(error: unknown): boolean {
-    if (error instanceof NativeCredentialNotFoundError) return true
-    if (!(error instanceof Error)) return false
-    return [`No auth found for ${vars.apiHost}`, 'Netrc credential does not match the requested account for host', 'No auth found'].includes(error.message)
-  }
-
-  private async loginStateExists(location: LoginStateLocation): Promise<boolean> {
-    try {
-      await access(loginStatePath(location))
-      return true
-    } catch {
-      return false
-    }
-  }
-
   /** Where the login state for the current API host lives, or undefined without a dataDir. */
   private loginStateLocation(): LoginStateLocation | undefined {
     if (!this.config.dataDir) return undefined
@@ -574,7 +557,7 @@ export class APIClient {
       await getStoredAuth(account, vars.apiHost, credentialServiceForHost(vars.apiHost))
       return false
     } catch (error) {
-      return this.isMissingCredentialError(error)
+      return isMissingCredentialError(error)
     }
   }
 }

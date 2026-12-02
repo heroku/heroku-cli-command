@@ -20,15 +20,20 @@ export class Vars {
   }
 
   /**
-   * The Git host to save and remove the API credential under, or `undefined` for none. {@link httpGitHost} comes from
-   * `HEROKU_HOST`, but `HEROKU_PLATFORM_HOST` and `HEROKU_API_URL` move the API without moving Git. So when either is
-   * set, only an explicit `HEROKU_GIT_HOST` names a Git host; otherwise a staging token would be saved under, and
-   * sent to, `git.heroku.com`. W-25110397 moves this rule to heroku-fetch.
+   * The Git host to save and remove the API credential under, or `undefined` for none. An explicit `HEROKU_GIT_HOST`
+   * wins. Otherwise {@link httpGitHost} (from `HEROKU_HOST`) is used only when it belongs to the same environment as
+   * {@link apiHost}: `git.<domain>` for `api.<domain>`, or the API host itself for a `HEROKU_HOST` with a scheme.
+   * `HEROKU_PLATFORM_HOST` and `HEROKU_API_URL` move the API without moving Git, so a mismatch means a staging token
+   * would be saved under, and sent to, the wrong Git host. W-25110397 moves this rule to heroku-fetch.
+   *
+   * @internal
    */
   get credentialGitHost(): string | undefined {
     if (this.envGitHost) return this.envGitHost
-    const apiOverride = ['HEROKU_PLATFORM_HOST', 'HEROKU_API_URL'].some(name => process.env[name]?.trim())
-    return apiOverride ? undefined : this.httpGitHost
+    const gitHost = this.httpGitHost
+    const apiHost = this.apiHost.toLowerCase()
+    const candidate = gitHost.toLowerCase()
+    return candidate === apiHost || candidate === `git.${apiHost.replace(/^api\./, '')}` ? gitHost : undefined
   }
 
   get envGitHost(): string | undefined {
