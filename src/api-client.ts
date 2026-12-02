@@ -416,7 +416,12 @@ export class APIClient {
         } else if (entry?.token) {
           const results = await Promise.allSettled([
             this._login.logout(entry.token),
-            removeAuth(undefined, [vars.apiHost, vars.httpGitHost], credentialServiceForHost(vars.apiHost), entry.token),
+            removeAuth(
+              undefined,
+              [vars.apiHost, vars.credentialGitHost].filter((host): host is string => Boolean(host)),
+              credentialServiceForHost(vars.apiHost),
+              entry.token,
+            ),
           ])
           const localFailure = results.slice(1).find(result => result.status === 'rejected')
           if (localFailure?.status === 'rejected') throw localFailure.reason as Error

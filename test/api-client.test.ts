@@ -1224,6 +1224,28 @@ describe('api_client', () => {
       })
 
     test
+      .it('leaves the production Git host alone in token-only cleanup when HEROKU_API_URL moves the API', async ctx => {
+        nock.cleanAll()
+        process.env.HEROKU_API_URL = 'https://api.staging.herokudev.com'
+        api = nock('https://api.staging.herokudev.com')
+        api.delete('/oauth/sessions/~').reply(200, {})
+        api.get('/oauth/authorizations').reply(200, [])
+        api.get('/oauth/authorizations/~').reply(404, {id: 'not_found', resource: 'authorization'})
+        const cmd = new Command([], ctx.config)
+        cmd.config = ctx.config
+        cmd.heroku.setAuthEntry({account: undefined, token: 'api-url-token'})
+
+        await cmd.heroku.logout()
+
+        expect(removeAuthCalls).to.deep.equal([{
+          account: undefined,
+          expectedToken: 'api-url-token',
+          hosts: ['api.staging.herokudev.com'],
+          service: 'heroku-cli@api.staging.herokudev.com',
+        }])
+      })
+
+    test
       .it('resets memory and allows a storage re-read after remote logout failure', async ctx => {
         nock.cleanAll()
         api = nock('https://api.heroku.com')

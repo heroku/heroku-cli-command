@@ -94,6 +94,22 @@ describe('vars', () => {
     expect(vars.apiHost).to.equal('api.platform.herokudev.com:8443')
   })
 
+  it('names a credential Git host only when the API comes from HEROKU_HOST or HEROKU_GIT_HOST is set', () => {
+    expect(vars.credentialGitHost).to.equal('git.heroku.com')
+    process.env.HEROKU_HOST = 'staging.heroku.com'
+    expect(vars.credentialGitHost).to.equal('git.staging.heroku.com')
+    process.env.HEROKU_API_URL = ' '
+    expect(vars.credentialGitHost).to.equal('git.staging.heroku.com')
+
+    for (const name of ['HEROKU_API_URL', 'HEROKU_PLATFORM_HOST']) {
+      process.env = {[name]: 'https://api.staging.herokudev.com'}
+      expect(vars.credentialGitHost, name).to.be.undefined
+      expect(vars.httpGitHost, name).to.equal('git.heroku.com')
+      process.env.HEROKU_GIT_HOST = 'git.staging.herokudev.com'
+      expect(vars.credentialGitHost, name).to.equal('git.staging.herokudev.com')
+    }
+  })
+
   it('respects legitimate HEROKU_HOST as url', () => {
     // Test with a valid heroku.com subdomain URL
     process.env.HEROKU_HOST = 'https://staging.heroku.com'

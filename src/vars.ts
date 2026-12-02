@@ -19,6 +19,18 @@ export class Vars {
     return resolveServiceBaseUrl('platform')
   }
 
+  /**
+   * The Git host to save and remove the API credential under, or `undefined` for none. {@link httpGitHost} comes from
+   * `HEROKU_HOST`, but `HEROKU_PLATFORM_HOST` and `HEROKU_API_URL` move the API without moving Git. So when either is
+   * set, only an explicit `HEROKU_GIT_HOST` names a Git host; otherwise a staging token would be saved under, and
+   * sent to, `git.heroku.com`. W-25110397 moves this rule to heroku-fetch.
+   */
+  get credentialGitHost(): string | undefined {
+    if (this.envGitHost) return this.envGitHost
+    const apiOverride = ['HEROKU_PLATFORM_HOST', 'HEROKU_API_URL'].some(name => process.env[name]?.trim())
+    return apiOverride ? undefined : this.httpGitHost
+  }
+
   get envGitHost(): string | undefined {
     return process.env.HEROKU_GIT_HOST
   }

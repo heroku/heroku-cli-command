@@ -25,11 +25,13 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const environmentNames = [
   'HEROKU_API_KEY',
+  'HEROKU_API_URL',
   'HEROKU_GIT_HOST',
   'HEROKU_HOST',
   'HEROKU_LEGACY_SSO',
   'HEROKU_LOGIN_HOST',
   'HEROKU_ORGANIZATION',
+  'HEROKU_PLATFORM_HOST',
   'SSO_URL',
 ] as const
 let previousEnvironment: Record<(typeof environmentNames)[number], string | undefined>
@@ -246,6 +248,15 @@ describe('Login facade', () => {
       loginHost: 'https://cli-auth.staging.heroku.com',
       ssoUrl: 'https://sso.heroku.com/saml/custom/init?cli=true',
     })
+  })
+
+  test.it('saves no Git credential when HEROKU_API_URL moves the API without HEROKU_GIT_HOST', async ctx => {
+    process.env.HEROKU_API_URL = 'https://api.staging.herokudev.com'
+
+    const login = new Login(ctx.config, new Command([], ctx.config).heroku)
+    const delegate = (login as unknown as {createDelegate(): Delegate}).createDelegate()
+
+    expect(delegate.config).to.include({apiUrl: 'https://api.staging.herokudev.com', gitHost: undefined})
   })
 
   for (const [alias, method] of [['b', 'browser'], ['i', 'interactive'], ['s', 'sso']] as const) {

@@ -147,7 +147,7 @@ export class Login {
         apiHost: vars.apiHost,
         apiUrl: vars.apiUrl,
         dataDir: remoteOnly ? undefined : this.config.dataDir,
-        gitHost: vars.httpGitHost,
+        gitHost: vars.credentialGitHost,
         hostname: os.hostname(),
         loginHost: this.loginHost,
         requestTimeoutMs: REQUEST_TIMEOUT,
