@@ -57,9 +57,10 @@ export function getGitRemotes(onlyRemote: string | undefined): IGitRemotes[] {
     return []
   }
 
+  const prefixes = vars.gitPrefixes
   for (const remote of remotes) {
     if (onlyRemote && remote.name !== onlyRemote) continue
-    for (const prefix of vars.gitPrefixes) {
+    for (const prefix of prefixes) {
       const suffix = '.git'
       const match = remote.url.match(`${prefix}(.*)${suffix}`)
       if (match) {

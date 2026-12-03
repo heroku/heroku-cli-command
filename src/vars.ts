@@ -5,6 +5,9 @@ import * as url from 'node:url'
 import {ALLOWED_HEROKU_DOMAINS, LOCALHOST_DOMAINS} from './api-client.js'
 
 export class Vars {
+  /** Invalid `HEROKU_HOST` values already warned about, so a value is reported once per process, not on every read. */
+  private readonly warnedHosts = new Set<string>()
+
   /** The host of {@link apiUrl}, which credentials are saved and looked up under. */
   get apiHost(): string {
     return new URL(this.apiUrl).host
@@ -70,7 +73,11 @@ export class Vars {
     const {envHost} = this
 
     if (envHost && !this.isValidHerokuHost(envHost)) {
-      ux.warn(`Invalid HEROKU_HOST '${envHost}' - using default`)
+      if (!this.warnedHosts.has(envHost)) {
+        this.warnedHosts.add(envHost)
+        ux.warn(`Invalid HEROKU_HOST '${envHost}' - using default`)
+      }
+
       return 'heroku.com'
     }
 

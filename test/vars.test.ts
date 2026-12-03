@@ -1,6 +1,7 @@
 import {expect} from 'chai'
+import sinon from 'sinon'
 
-import {vars} from '../src/vars.js'
+import {Vars, vars} from '../src/vars.js'
 
 describe('vars', () => {
   const {env} = process
@@ -147,6 +148,24 @@ describe('vars', () => {
     expect(vars.host).to.equal('heroku.com')
     expect(() => vars.apiHost).to.throw('HEROKU_HOST must use a heroku.com')
     expect(() => vars.apiUrl).to.throw('HEROKU_HOST must use a heroku.com')
+  })
+
+  it('warns about an invalid HEROKU_HOST once per value, however often it is read', () => {
+    const fresh = new Vars()
+    const stderr = sinon.stub(process.stderr, 'write').returns(true)
+    try {
+      process.env.HEROKU_HOST = 'bogus.example.com'
+      for (let i = 0; i < 5; i++) expect(fresh.gitPrefixes).to.include('https://git.heroku.com/')
+      process.env.HEROKU_HOST = 'other.example.com'
+      expect(fresh.host).to.equal('heroku.com')
+    } finally {
+      stderr.restore()
+    }
+
+    const warnings = stderr.args.map(([chunk]) => String(chunk)).filter(line => line.includes('Invalid HEROKU_HOST'))
+    expect(warnings).to.have.length(2)
+    expect(warnings[0]).to.include("'bogus.example.com'")
+    expect(warnings[1]).to.include("'other.example.com'")
   })
 
   it('respects HEROKU_PARTICLEBOARD_URL', () => {
