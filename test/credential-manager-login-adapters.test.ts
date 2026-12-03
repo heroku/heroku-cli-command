@@ -233,7 +233,7 @@ describe('credential manager login adapters', () => {
           factoryToken = token
           return createCredentialManagerPlatformAdapter(command.heroku, token)
         },
-        config: {ssoUrl: 'https://sso.heroku.com/example', timeoutMs: 1000},
+        config: {apiUrl: 'https://api.heroku.com', ssoUrl: 'https://sso.heroku.com/example', timeoutMs: 1000},
         prompt,
         storage,
       })
@@ -413,7 +413,7 @@ describe('credential manager login adapters', () => {
           },
         }),
         browser: {async open() {}},
-        config: {loginHost: 'https://cli-auth.heroku.com', timeoutMs: 1000},
+        config: {apiUrl: 'https://api.heroku.com', loginHost: 'https://cli-auth.heroku.com', timeoutMs: 1000},
         fetch,
         prompt,
         storage,
@@ -588,13 +588,67 @@ describe('credential manager login adapters', () => {
       }
     })
 
+    it('bypasses the proxy for NO_PROXY hosts while still proxying other hosts', async () => {
+      const restoreProxyEnv = clearProxyEnv()
+      nock.enableNetConnect()
+      const proxiedUrls: Array<string | undefined> = []
+      const directUrls: Array<string | undefined> = []
+      const proxy = createServer((req, res) => {
+        proxiedUrls.push(req.url)
+        res.writeHead(200, {'content-type': 'application/json'})
+        res.end(JSON.stringify({via: 'proxy'}))
+      })
+      const target = createServer((req, res) => {
+        directUrls.push(req.url)
+        res.writeHead(200, {'content-type': 'application/json'})
+        res.end(JSON.stringify({via: 'direct'}))
+      })
+      for (const server of [proxy, target]) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise<void>(resolve => {
+          server.listen(0, '127.0.0.1', () => {
+            resolve();
+          })
+        })
+      }
+
+      try {
+        process.env.HTTP_PROXY = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`
+        process.env.NO_PROXY = '127.0.0.1'
+        // One adapter for both requests: the same dispatcher must honor NO_PROXY
+        // for the matching host and still route everything else through the proxy.
+        const fetch = createCredentialManagerFetchAdapter()
+
+        const bypassed = await fetch(`http://127.0.0.1:${(target.address() as AddressInfo).port}/account`, {redirect: 'error'})
+        expect(await bypassed.json()).to.deep.equal({via: 'direct'})
+
+        const proxied = await fetch('http://api.heroku.example/account', {redirect: 'error'})
+        expect(await proxied.json()).to.deep.equal({via: 'proxy'})
+
+        // A direct request carries the origin-form path; a proxied one carries the absolute URL.
+        expect(directUrls).to.deep.equal(['/account'])
+        expect(proxiedUrls).to.deep.equal(['http://api.heroku.example/account'])
+      } finally {
+        for (const server of [proxy, target]) {
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise<void>(resolve => {
+            server.close(() => {
+              resolve();
+            })
+          })
+        }
+
+        restoreProxyEnv()
+      }
+    })
+
     it('honors package request timeout aborts', async () => {
       nock('https://api.heroku.com').post('/oauth/authorizations').delay(100).reply(200, {})
       const timedLogin = new Login({
         apiClientForToken() {
           throw new Error('not used')
         },
-        config: {requestTimeoutMs: 10, timeoutMs: 10_000},
+        config: {apiUrl: 'https://api.heroku.com', requestTimeoutMs: 10, timeoutMs: 10_000},
         fetch: createCredentialManagerFetchAdapter(),
         prompt,
         storage,

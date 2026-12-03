@@ -1,3 +1,4 @@
+import {nativeStorageSelected, resolveStoredAuth} from '@heroku/heroku-credential-manager'
 import {type HerokuApiClientOptions, HerokuSDK} from '@heroku/sdk'
 import {execSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -6,37 +7,38 @@ import path from 'node:path'
 
 import type {Completion, CompletionContext} from './completion-types.js'
 
-import {APIClient} from './api-client.js'
+import {getAuth} from './credential-manager.js'
+import {resolveEnvToken} from './env-auth.js'
+import {readLoginStateOrDefault} from './login-state-coordinator.js'
 import {vars} from './vars.js'
 
 export const oneDay = 60 * 60 * 24
 
 /**
- * Hard upper bound (ms) on any single completion's API work. A TAB must never
- * freeze the shell: the SDK otherwise defaults to a 30s-per-attempt timeout with
- * retries, and a stale network could block for well over a minute. We abort the
- * request after this deadline and offer nothing instead.
+ * Upper bound (ms) on each asynchronous step of a completion: the auth lookup
+ * and each API request. The SDK otherwise defaults to a 30s-per-attempt timeout
+ * with retries, so a stale network could block a TAB for well over a minute. We
+ * abort after this deadline and offer nothing instead. A synchronous keychain
+ * read blocks the event loop, so it isn't covered.
  */
 const COMPLETION_TIMEOUT_MS = 2500
 
 /**
- * A single authenticated APIClient for this process, memoized.
+ * The auth token for this process, memoized.
  *
  * Each `autocomplete:__suggest` invocation completes exactly one flag, calling
  * both `cacheKey` (which needs the token) and `options` (which needs an authed
- * client) once each. Resolving auth separately in each read HEROKU_API_KEY /
- * keychain / netrc twice per TAB — two `security` touches on macOS. Resolve it
- * once and share. `getAuth()` never prompts: it returns no token when none is
- * found, so an unauthenticated user yields a client with `auth === undefined`
- * rather than a blocked shell.
+ * client) once each. Resolving auth separately in each would read the keychain /
+ * netrc twice per TAB — two `security` touches on macOS. Resolve it once and
+ * share.
  */
-let authedClientPromise: Promise<APIClient> | undefined
+let tokenPromise: Promise<string | undefined> | undefined
 
 /**
- * Race a promise against the completion deadline. Auth resolution reads the
- * keychain / netrc, which can occasionally block (a locked macOS keychain, a
- * stale network mount); a TAB must never hang on it, so we cap the wait and let
- * the call sites treat an overrun as "no auth" — offer nothing rather than freeze.
+ * Race a promise against the completion deadline, so a slow netrc read (a stale
+ * network mount, say) is treated as "no auth" rather than hanging the TAB. This
+ * can't interrupt a synchronous call: the platform keychain helpers run with
+ * `spawnSync`, and the timer only fires once they return.
  */
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout>
@@ -52,65 +54,77 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-async function authedClient(ctx: CompletionContext): Promise<APIClient> {
-  if (!authedClientPromise) {
-    const heroku = new APIClient(ctx.config)
-    // Bound auth resolution by the completion deadline, and clear the memo if it
-    // rejects (timeout or error) so a later TAB can retry — a cached rejected
-    // promise would otherwise wedge every subsequent completion in this process.
-    authedClientPromise = withTimeout(heroku.getAuth(), COMPLETION_TIMEOUT_MS)
-      .then(() => heroku)
-      .catch((error: unknown) => {
-        authedClientPromise = undefined
-        throw error
-      })
-  }
+/**
+ * The token for the Platform API at `vars.apiHost`: `HEROKU_API_KEY`, then the
+ * stored credential the CLI's commands use (login state, keychain, netrc). Never
+ * prompts, and only reads: a TAB doesn't print the `HEROKU_API_TOKEN` warning or
+ * clean up stale login state, which commands do.
+ */
+async function lookUpToken(ctx: CompletionContext): Promise<string | undefined> {
+  const envToken = resolveEnvToken(() => {})
+  if (envToken) return envToken
 
-  return authedClientPromise
+  const auth = await resolveStoredAuth({
+    dataDir: ctx.config.dataDir,
+    host: vars.apiHost,
+    storage: {getAuth, hasNativeStorage: nativeStorageSelected, readLoginState: readLoginStateOrDefault},
+  })
+  return auth.found ? auth.token : undefined
 }
 
 /**
- * Test-only: clear the memoized authed client so specs don't leak a resolved (or
- * rejected) client into one another. Intentionally NOT re-exported from the
+ * The auth token, or `undefined` when the user is not logged in or the lookup
+ * failed or timed out. Never rejects. A failure is memoized like a success, so
+ * `cacheKey` and `options` see the same token: retrying in `options` could
+ * otherwise cache one account's values under the anonymous key. Each TAB is a
+ * new process, so the next one looks again.
+ */
+async function completionToken(ctx: CompletionContext): Promise<string | undefined> {
+  tokenPromise ??= withTimeout(lookUpToken(ctx), COMPLETION_TIMEOUT_MS).catch(() => undefined)
+  return tokenPromise
+}
+
+/**
+ * Test-only: clear the memoized token so specs don't leak a resolved (or
+ * rejected) lookup into one another. Intentionally NOT re-exported from the
  * package entry (index.ts) — it is not part of the public API.
  */
-export function resetCompletionAuthClient(): void {
-  authedClientPromise = undefined
+export function resetCompletionAuth(): void {
+  tokenPromise = undefined
 }
 
 /**
- * Resolve the CLI's auth token non-interactively, or `undefined` when the user
- * is not logged in (or auth resolution failed/timed out). A `cacheKey` must
- * never throw, or the host's TAB handler errors instead of simply offering an
- * un-partitioned (anon) key.
+ * `vars.apiHost` for a cache key, or a fixed placeholder when a host variable is
+ * invalid. A `cacheKey` must never throw, or the host's TAB handler errors
+ * instead of offering nothing; `options` fails the same way and returns `[]`.
  */
-async function resolveToken(ctx: CompletionContext): Promise<string | undefined> {
+function completionHost(): string {
   try {
-    const heroku = await authedClient(ctx)
-    return heroku.auth
+    return vars.apiHost
   } catch {
-    return undefined
+    return 'invalid-host'
   }
 }
 
+async function accountKey(kind: string, ctx: CompletionContext): Promise<string> {
+  return accountCacheKey(kind, completionHost(), await completionToken(ctx))
+}
+
+function hostKey(kind: string): string {
+  return hostCacheKey(kind, completionHost())
+}
+
 /**
- * Client options for completion use: the CLI-resolved token and HEROKU_HOST-aware
- * `baseUrl` plus the two completion-only guarantees a TAB needs so it can never
- * hang the shell — a short per-request `timeout`, and a `twoFactor` handler that
+ * Client options for completion use: the token and the `vars.apiUrl` it belongs
+ * to, plus the two completion-only guarantees a TAB needs so it can never hang
+ * the shell — a short per-request `timeout`, and a `twoFactor` handler that
  * rejects rather than reading a 2FA code from stdin (the default handler prompts).
- * Used by the SDK platform client that backs every completion value source.
- *
- * `baseUrl`/`token` thread the CLI's resolved platform host (`vars.apiUrl`, which
- * honors HEROKU_HOST) and auth token (keychain / netrc / HEROKU_API_KEY, via
- * `APIClient.getAuth()`) into the SDK so completions match what commands use.
- * Keep this on `APIClient.getAuth()`/`heroku.auth` — do NOT switch to heroku-fetch
- * `getAuthToken`, or keychain/netrc users break.
  */
-function completionClientOptions(heroku: APIClient): HerokuApiClientOptions {
+function completionClientOptions(token: string): HerokuApiClientOptions {
   return {
     baseUrl: vars.apiUrl,
     timeout: COMPLETION_TIMEOUT_MS,
-    token: heroku.auth,
+    token,
     twoFactor: {
       async onChallenge() {
         throw new Error('2FA is not available during shell completion');
@@ -120,20 +134,14 @@ function completionClientOptions(heroku: APIClient): HerokuApiClientOptions {
 }
 
 /**
- * Build a HerokuSDK platform client scoped for completion use, or `undefined`
- * when the user is not authenticated.
- *
- * Completions run with only a `config` (no `this.heroku`), so we construct an
- * APIClient from the config and thread its CLI-resolved token/host into the SDK
- * exactly as commands do. Without this, keychain- and HEROKU_HOST-authed users
- * would hit auth failures mid-completion.
+ * A HerokuSDK platform client scoped for completion use, or `undefined` when the
+ * user is not authenticated.
  */
 async function platformClient(ctx: CompletionContext) {
-  const heroku = await authedClient(ctx)
-  if (!heroku.auth) return
+  const token = await completionToken(ctx)
+  if (!token) return
 
-  const sdk = new HerokuSDK({clientOptions: completionClientOptions(heroku)})
-  return sdk.platform
+  return new HerokuSDK({clientOptions: completionClientOptions(token)}).platform
 }
 
 type PlatformClient = NonNullable<Awaited<ReturnType<typeof platformClient>>>
@@ -211,47 +219,45 @@ export function hostCacheKey(kind: string, host: string): string {
   return `${kind}@${host}`
 }
 
-const apiHost = (): string => new URL(vars.apiUrl).host
-
 export const AppCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: async ctx => accountCacheKey('app', apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('app', ctx),
   options: async ctx => listNames(ctx, async platform => platform.app.listOwnedAndCollaborated('~')),
 }
 
 export const TeamCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: async ctx => accountCacheKey('team', apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('team', ctx),
   options: async ctx => listNames(ctx, async platform => platform.team.list()),
 }
 
 export const PipelineCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: async ctx => accountCacheKey('pipeline', apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('pipeline', ctx),
   options: async ctx => listNames(ctx, async platform => platform.pipeline.list()),
 }
 
 export const SpaceCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: async ctx => accountCacheKey('space', apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('space', ctx),
   options: async ctx => listNames(ctx, async platform => platform.space.list()),
 }
 
 export const RegionCompletion: Completion = {
   cacheDuration: oneDay * 7,
-  cacheKey: () => hostCacheKey('region', apiHost()),
+  cacheKey: () => hostKey('region'),
   options: async ctx => listNames(ctx, async platform => platform.region.list()),
 }
 
 export const StackCompletion: Completion = {
   cacheDuration: oneDay,
-  cacheKey: () => hostCacheKey('stack', apiHost()),
+  cacheKey: () => hostKey('stack'),
   options: async ctx => listNames(ctx, async platform => platform.stack.list()),
 }
 
 export const DynoSizeCompletion: Completion = {
   cacheDuration: oneDay * 90,
-  cacheKey: async ctx => accountCacheKey('dynosize', apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey('dynosize', ctx),
   options: async ctx => listNames(ctx, async platform => platform.dynoSize.list(), names => names.map(name => name.toLowerCase())),
 }
 
@@ -268,7 +274,7 @@ export const DynoSizeCompletion: Completion = {
  */
 export const DynoCompletion: Completion = {
   cacheDuration: 60,
-  cacheKey: async ctx => accountCacheKey(`dyno:${ctx.app ?? ''}`, apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey(`dyno:${ctx.app ?? ''}`, ctx),
   options: async ctx => (ctx.app ? listNames(ctx, async platform => platform.dyno.list(ctx.app!)) : Promise.resolve([])),
 }
 
@@ -283,7 +289,7 @@ export const DynoCompletion: Completion = {
  */
 export const AddonCompletion: Completion = {
   cacheDuration: 60 * 10,
-  cacheKey: async ctx => accountCacheKey(`addon:${ctx.app ?? ''}`, apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey(`addon:${ctx.app ?? ''}`, ctx),
   options: async ctx =>
     listNames(ctx, async platform => (ctx.app ? platform.addOn.listByApp(ctx.app) : platform.addOn.list())),
 }
@@ -299,7 +305,7 @@ export const AddonCompletion: Completion = {
 const MAX_RELEASE_COMPLETIONS = 100
 export const ReleaseCompletion: Completion = {
   cacheDuration: 60,
-  cacheKey: async ctx => accountCacheKey(`release:${ctx.app ?? ''}`, apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey(`release:${ctx.app ?? ''}`, ctx),
   async options(ctx) {
     if (!ctx.app) return []
     // Ask for only the newest page, descending. A caller-supplied `Range` header
@@ -331,7 +337,7 @@ export const ReleaseCompletion: Completion = {
  */
 export const ConfigVarCompletion: Completion = {
   cacheDuration: 60,
-  cacheKey: async ctx => accountCacheKey(`configvar:${ctx.app ?? ''}`, apiHost(), await resolveToken(ctx)),
+  cacheKey: async ctx => accountKey(`configvar:${ctx.app ?? ''}`, ctx),
   async options(ctx) {
     if (!ctx.app) return []
     const config = await withPlatform(ctx, async platform => platform.configVar.infoForApp(ctx.app!))
