@@ -1,6 +1,7 @@
 import {expect} from 'chai'
+import sinon from 'sinon'
 
-import {vars} from '../src/vars.js'
+import {Vars, vars} from '../src/vars.js'
 
 describe('vars', () => {
   const {env} = process
@@ -37,11 +38,12 @@ describe('vars', () => {
   })
 
   it('rejects invalid HEROKU_HOST values for security', () => {
-    // Test that invalid hosts are rejected and fallback to default
+    // The API host throws rather than falling back, so a token is never sent to a host the user didn't mean. The
+    // Git host still falls back to the default.
     process.env.HEROKU_HOST = 'bogus-server.com'
-    expect(vars.host).to.equal('heroku.com') // Should fallback to default
-    expect(vars.apiHost).to.equal('api.heroku.com')
-    expect(vars.apiUrl).to.equal('https://api.heroku.com')
+    expect(vars.host).to.equal('heroku.com')
+    expect(() => vars.apiHost).to.throw('HEROKU_HOST must use a heroku.com, herokai.com, herokuspace.com, or herokudev.com host')
+    expect(() => vars.apiUrl).to.throw('HEROKU_HOST must use a heroku.com, herokai.com, herokuspace.com, or herokudev.com host')
   })
 
   it('rejects a look-alike loopback host that only contains "localhost"', () => {
@@ -51,8 +53,8 @@ describe('vars', () => {
     // fall back to the default so no token is sent off-host.
     process.env.HEROKU_HOST = 'localhost.attacker.example'
     expect(vars.host).to.equal('heroku.com')
-    expect(vars.apiHost).to.equal('api.heroku.com')
-    expect(vars.apiUrl).to.equal('https://api.heroku.com')
+    expect(() => vars.apiHost).to.throw('HEROKU_HOST must use a heroku.com')
+    expect(() => vars.apiUrl).to.throw('HEROKU_HOST must use a heroku.com')
   })
 
   it('rejects a host that embeds a heroku domain in userinfo', () => {
@@ -60,13 +62,72 @@ describe('vars', () => {
     // substring test would have let it through.
     process.env.HEROKU_HOST = 'https://api.heroku.com@evil.com'
     expect(vars.host).to.equal('heroku.com')
-    expect(vars.apiUrl).to.equal('https://api.heroku.com')
+    expect(() => vars.apiUrl).to.throw('HEROKU_HOST must not include user information')
   })
 
   it('accepts genuine loopback hosts', () => {
     process.env.HEROKU_HOST = 'http://localhost:5000'
     expect(vars.host).to.equal('http://localhost:5000')
     expect(vars.apiUrl).to.equal('http://localhost:5000')
+    expect(vars.apiHost).to.equal('localhost:5000')
+  })
+
+  it('uses a bare loopback HEROKU_HOST as the API host, without an api. prefix', () => {
+    process.env.HEROKU_HOST = 'localhost:5000'
+    expect(vars.apiUrl).to.equal('https://localhost:5000')
+    expect(vars.apiHost).to.equal('localhost:5000')
+  })
+
+  it('rejects a bare HEROKU_HOST that is already an API host', () => {
+    process.env.HEROKU_HOST = 'api.staging.heroku.com'
+    expect(() => vars.apiUrl).to.throw('HEROKU_HOST must be an environment domain')
+  })
+
+  it('prefers HEROKU_PLATFORM_HOST, then HEROKU_API_URL, over HEROKU_HOST for the API', () => {
+    process.env.HEROKU_HOST = 'staging.heroku.com'
+    process.env.HEROKU_API_URL = 'https://api.other.herokudev.com'
+    expect(vars.apiUrl).to.equal('https://api.other.herokudev.com')
+    expect(vars.apiHost).to.equal('api.other.herokudev.com')
+    expect(vars.httpGitHost).to.equal('git.staging.heroku.com')
+
+    process.env.HEROKU_PLATFORM_HOST = 'api.platform.herokudev.com:8443'
+    expect(vars.apiUrl).to.equal('https://api.platform.herokudev.com:8443')
+    expect(vars.apiHost).to.equal('api.platform.herokudev.com:8443')
+  })
+
+  it('names a credential Git host only when it is in the same environment as the API host', () => {
+    expect(vars.credentialGitHost).to.equal('git.heroku.com')
+    process.env.HEROKU_HOST = 'staging.heroku.com'
+    expect(vars.credentialGitHost).to.equal('git.staging.heroku.com')
+    process.env.HEROKU_API_URL = ' '
+    expect(vars.credentialGitHost).to.equal('git.staging.heroku.com')
+
+    for (const name of ['HEROKU_API_URL', 'HEROKU_PLATFORM_HOST']) {
+      process.env = {[name]: 'https://api.staging.herokudev.com'}
+      expect(vars.credentialGitHost, name).to.be.undefined
+      expect(vars.httpGitHost, name).to.equal('git.heroku.com')
+      process.env.HEROKU_GIT_HOST = 'git.staging.herokudev.com'
+      expect(vars.credentialGitHost, name).to.equal('git.staging.herokudev.com')
+    }
+  })
+
+  it('keeps the credential Git host when an API override names the same environment', () => {
+    for (const name of ['HEROKU_API_URL', 'HEROKU_PLATFORM_HOST']) {
+      process.env = {[name]: 'https://api.heroku.com'}
+      expect(vars.credentialGitHost, name).to.equal('git.heroku.com')
+      process.env = {HEROKU_HOST: 'staging.herokudev.com', [name]: 'https://API.staging.herokudev.com'}
+      expect(vars.credentialGitHost, name).to.equal('git.staging.herokudev.com')
+    }
+  })
+
+  it('pairs loopback Git and API hosts', () => {
+    process.env.HEROKU_HOST = 'http://localhost:5000'
+    expect(vars.credentialGitHost).to.equal('localhost:5000')
+    process.env.HEROKU_HOST = 'localhost:5000'
+    expect(vars.credentialGitHost).to.equal('git.localhost:5000')
+    process.env.HEROKU_HOST = 'http://[::1]:5000'
+    expect(vars.apiHost).to.equal('[::1]:5000')
+    expect(vars.credentialGitHost).to.equal('[::1]:5000')
   })
 
   it('respects legitimate HEROKU_HOST as url', () => {
@@ -84,9 +145,27 @@ describe('vars', () => {
   it('rejects invalid HEROKU_HOST URLs', () => {
     // Test that invalid URL hosts are rejected and fallback to default
     process.env.HEROKU_HOST = 'https://bogus-server.com'
-    expect(vars.host).to.equal('heroku.com') // Should fallback to default for security
-    expect(vars.apiHost).to.equal('api.heroku.com')
-    expect(vars.apiUrl).to.equal('https://api.heroku.com')
+    expect(vars.host).to.equal('heroku.com')
+    expect(() => vars.apiHost).to.throw('HEROKU_HOST must use a heroku.com')
+    expect(() => vars.apiUrl).to.throw('HEROKU_HOST must use a heroku.com')
+  })
+
+  it('warns about an invalid HEROKU_HOST once per value, however often it is read', () => {
+    const fresh = new Vars()
+    const stderr = sinon.stub(process.stderr, 'write').returns(true)
+    try {
+      process.env.HEROKU_HOST = 'bogus.example.com'
+      for (let i = 0; i < 5; i++) expect(fresh.gitPrefixes).to.include('https://git.heroku.com/')
+      process.env.HEROKU_HOST = 'other.example.com'
+      expect(fresh.host).to.equal('heroku.com')
+    } finally {
+      stderr.restore()
+    }
+
+    const warnings = stderr.args.map(([chunk]) => String(chunk)).filter(line => line.includes('Invalid HEROKU_HOST'))
+    expect(warnings).to.have.length(2)
+    expect(warnings[0]).to.include("'bogus.example.com'")
+    expect(warnings[1]).to.include("'other.example.com'")
   })
 
   it('respects HEROKU_PARTICLEBOARD_URL', () => {

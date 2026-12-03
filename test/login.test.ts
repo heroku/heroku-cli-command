@@ -1,3 +1,4 @@
+import {credentialServiceForHost, readLoginState, writeLoginState} from '@heroku/heroku-credential-manager'
 import {Login as CredentialManagerLogin, LoginRequestError} from '@heroku/heroku-credential-manager/login'
 import {Config} from '@oclif/core/config'
 import {ux} from '@oclif/core/ux'
@@ -6,6 +7,8 @@ import {expect, fancy} from 'fancy-test'
 import nock from 'nock'
 import childProcess from 'node:child_process'
 import {EventEmitter} from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import * as sinon from 'sinon'
@@ -25,11 +28,13 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const environmentNames = [
   'HEROKU_API_KEY',
+  'HEROKU_API_URL',
   'HEROKU_GIT_HOST',
   'HEROKU_HOST',
   'HEROKU_LEGACY_SSO',
   'HEROKU_LOGIN_HOST',
   'HEROKU_ORGANIZATION',
+  'HEROKU_PLATFORM_HOST',
   'SSO_URL',
 ] as const
 let previousEnvironment: Record<(typeof environmentNames)[number], string | undefined>
@@ -248,6 +253,15 @@ describe('Login facade', () => {
     })
   })
 
+  test.it('saves no Git credential when HEROKU_API_URL moves the API without HEROKU_GIT_HOST', async ctx => {
+    process.env.HEROKU_API_URL = 'https://api.staging.herokudev.com'
+
+    const login = new Login(ctx.config, new Command([], ctx.config).heroku)
+    const delegate = (login as unknown as {createDelegate(): Delegate}).createDelegate()
+
+    expect(delegate.config).to.include({apiUrl: 'https://api.staging.herokudev.com', gitHost: undefined})
+  })
+
   for (const [alias, method] of [['b', 'browser'], ['i', 'interactive'], ['s', 'sso']] as const) {
     test.it(`preserves the ${alias} login method alias`, async ctx => {
       const cmd = new Command([], ctx.config)
@@ -343,6 +357,38 @@ describe('Login facade', () => {
     await cmd.heroku.login({method: 'interactive'})
 
     expect(questions.find(question => question.name === 'email')?.default).to.equal('memory@example.com')
+  })
+
+  test.it('pre-fills the login.json account for a host without its own login state, and writes the host its own', async ctx => {
+    process.env.HEROKU_API_URL = 'https://api.staging.herokudev.com'
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heroku-login-'))
+    sinon.stub(process, 'platform').value(process.platform === 'win32' ? 'win32' : 'darwin')
+    const production = {dataDir, service: credentialServiceForHost('api.heroku.com')}
+    const staging = {dataDir, service: credentialServiceForHost('api.staging.herokudev.com')}
+    const questions: Array<{default?: string; name: string}> = []
+    sinon.stub(prompter, 'prompt').callsFake(async (promptQuestions: Array<{default?: string; name: string}>) => {
+      const [question] = promptQuestions
+      questions.push(question)
+      return question.name === 'email' ? {email: 'same@example.com'} : {password: 'password'}
+    })
+    nock('https://api.staging.herokudev.com').post('/oauth/authorizations').reply(200, {
+      access_token: {token: 'staging-token'},
+      user: {email: 'same@example.com'},
+    })
+
+    try {
+      await writeLoginState(production, 'same@example.com')
+      const cmd = new Command([], ctx.config)
+      cmd.config = Object.create(ctx.config, {dataDir: {value: dataDir}}) as Config
+
+      await cmd.heroku.login({method: 'interactive'})
+
+      expect(questions.find(question => question.name === 'email')?.default).to.equal('same@example.com')
+      expect(await readLoginState(staging)).to.deep.equal({account: 'same@example.com'})
+      expect(await readLoginState(production)).to.deep.equal({account: 'same@example.com'})
+    } finally {
+      fs.rmSync(dataDir, {force: true, recursive: true})
+    }
   })
 
   test.it('does not replace in-memory auth when login fails', async ctx => {
@@ -571,6 +617,33 @@ describe('Login facade', () => {
 
     expect(calls.remove).to.deep.equal([['logout@example.com', ['api.heroku.com', 'git.heroku.com'], 'heroku-cli', 'logout-token']])
   })
+
+  for (const [apiUrl, apiHost, hosts] of [
+    ['https://api.staging.herokudev.com', 'api.staging.herokudev.com', ['api.staging.herokudev.com']],
+    ['https://api.heroku.com', 'api.heroku.com', ['api.heroku.com', 'git.heroku.com']],
+  ] as const) {
+    test.it(`saves and removes the credential under ${hosts.join(' and ')} for HEROKU_API_URL=${apiUrl}`, async ctx => {
+      process.env.HEROKU_API_URL = apiUrl
+      const service = apiHost === 'api.heroku.com' ? 'heroku-cli' : `heroku-cli@${apiHost}`
+      sinon.stub(prompter, 'prompt').callsFake(async (questions: Array<{name: string}>) => (
+        questions[0].name === 'email' ? {email: 'new@example.com'} : {password: 'password'}
+      ))
+      const calls = provider()
+      nock(apiUrl)
+        .post('/oauth/authorizations')
+        .reply(200, {access_token: {token: 'new-token'}, user: {email: 'new@example.com'}})
+        .delete('/oauth/sessions/~').reply(200, {})
+        .get('/oauth/authorizations').reply(200, [])
+        .get('/oauth/authorizations/~').reply(404, {id: 'not_found', resource: 'authorization'})
+      const cmd = new Command([], ctx.config)
+
+      await cmd.heroku.login({method: 'interactive'})
+      await new Login(ctx.config, cmd.heroku).logoutEntry({account: 'new@example.com', token: 'new-token'})
+
+      expect(calls.save).to.deep.equal([['new@example.com', 'new-token', hosts, service]])
+      expect(calls.remove).to.deep.equal([['new@example.com', hosts, service, 'new-token']])
+    })
+  }
 
   test.it('uses narrow remote-only logout for an account-less environment token', async ctx => {
     const calls = provider()

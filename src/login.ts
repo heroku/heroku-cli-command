@@ -1,7 +1,7 @@
 import type {Config} from '@oclif/core/interfaces'
 import type {ChildProcess} from 'node:child_process'
 
-import {getStorageConfig, readLoginState} from '@heroku/heroku-credential-manager'
+import {nativeStorageSelected} from '@heroku/heroku-credential-manager'
 import {
   Login as CredentialManagerLogin,
   type LoginOptions as CredentialManagerLoginOptions,
@@ -25,6 +25,7 @@ import {
 import {getAuth, removeAuth, saveAuth} from './credential-manager.js'
 import {
   deleteLoginStateCoordinated,
+  readLoginStateOrDefault,
   writeLoginStateCoordinated,
 } from './login-state-coordinator.js'
 import {prompter} from './prompter.js'
@@ -122,10 +123,8 @@ export class Login {
         if (!entry.account?.trim() || !entry.token?.trim()) throw new Error('Stored credential is incomplete')
         return {account: entry.account, token: entry.token}
       },
-      hasNativeStorage() {
-        return Boolean(getStorageConfig().credentialStore)
-      },
-      readLoginState,
+      hasNativeStorage: nativeStorageSelected,
+      readLoginState: readLoginStateOrDefault,
       removeAuth: remoteOnly ? async () => {} : removeAuth,
       saveAuth: remoteOnly ? async () => {} : saveAuth,
       writeLoginState: remoteOnly ? async () => {} : writeLoginStateCoordinated,
@@ -144,10 +143,9 @@ export class Login {
         },
       },
       config: {
-        apiHost: vars.apiHost,
         apiUrl: vars.apiUrl,
         dataDir: remoteOnly ? undefined : this.config.dataDir,
-        gitHost: vars.httpGitHost,
+        gitHost: vars.credentialGitHost,
         hostname: os.hostname(),
         loginHost: this.loginHost,
         requestTimeoutMs: REQUEST_TIMEOUT,

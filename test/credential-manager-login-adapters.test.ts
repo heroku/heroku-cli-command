@@ -233,7 +233,7 @@ describe('credential manager login adapters', () => {
           factoryToken = token
           return createCredentialManagerPlatformAdapter(command.heroku, token)
         },
-        config: {ssoUrl: 'https://sso.heroku.com/example', timeoutMs: 1000},
+        config: {apiUrl: 'https://api.heroku.com', ssoUrl: 'https://sso.heroku.com/example', timeoutMs: 1000},
         prompt,
         storage,
       })
@@ -413,7 +413,7 @@ describe('credential manager login adapters', () => {
           },
         }),
         browser: {async open() {}},
-        config: {loginHost: 'https://cli-auth.heroku.com', timeoutMs: 1000},
+        config: {apiUrl: 'https://api.heroku.com', loginHost: 'https://cli-auth.heroku.com', timeoutMs: 1000},
         fetch,
         prompt,
         storage,
@@ -648,7 +648,7 @@ describe('credential manager login adapters', () => {
         apiClientForToken() {
           throw new Error('not used')
         },
-        config: {requestTimeoutMs: 10, timeoutMs: 10_000},
+        config: {apiUrl: 'https://api.heroku.com', requestTimeoutMs: 10, timeoutMs: 10_000},
         fetch: createCredentialManagerFetchAdapter(),
         prompt,
         storage,
