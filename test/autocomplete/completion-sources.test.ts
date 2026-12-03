@@ -372,6 +372,20 @@ describe('autocomplete completion sources', function () {
         expect(lookups).to.deep.equal([{account: 'staging@example.com', host, service: credentialServiceForHost(host)}])
       })
 
+      it('looks up the login.json account while the API host has no login state of its own', async function () {
+        const production = {dataDir, service: credentialServiceForHost('api.heroku.com')}
+        rmSync(loginStatePath(location()), {force: true})
+        await writeLoginState(production, 'same@example.com')
+
+        try {
+          await AppCompletion.cacheKey!(ctx)
+        } finally {
+          rmSync(loginStatePath(production), {force: true})
+        }
+
+        expect(lookups).to.deep.equal([{account: 'same@example.com', host, service: credentialServiceForHost(host)}])
+      })
+
       it('leaves stale login state in place: only commands clean it up', async function () {
         lookUp = async () => {
           throw new Error('No auth found')

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_CREDENTIAL_SERVICE,
   deleteLoginState,
   type LoginState,
   type LoginStateLocation,
@@ -37,6 +38,20 @@ export async function loginStateExists(location: LoginStateLocation): Promise<bo
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
   }
+}
+
+/**
+ * The account to look up for `location`: its own login state, or, while a non-default credential service has no login
+ * state file yet, the default service's (`login.json`). Every host used to read `login.json`, so this keeps a user whose
+ * emails match across environments logged in until their next `heroku login` on that host writes its own file. Only the
+ * account is borrowed: the credential is still looked up under `location.service`, and cleanup and logout only ever
+ * touch `location`'s own file. An invalid file of its own doesn't fall back, so stale-state cleanup can still remove it.
+ */
+export async function readLoginStateOrDefault(location: LoginStateLocation): Promise<LoginState | undefined> {
+  const state = await readLoginState(location)
+  if (state || location.service === DEFAULT_CREDENTIAL_SERVICE) return state
+  if ((await loginStateExists(location)) !== false) return undefined
+  return readLoginState({...location, service: DEFAULT_CREDENTIAL_SERVICE})
 }
 
 async function deleteWithRevision(location: LoginStateLocation, key: string, revision: number): Promise<boolean> {

@@ -1,3 +1,4 @@
+import {credentialServiceForHost, readLoginState, writeLoginState} from '@heroku/heroku-credential-manager'
 import {Login as CredentialManagerLogin, LoginRequestError} from '@heroku/heroku-credential-manager/login'
 import {Config} from '@oclif/core/config'
 import {ux} from '@oclif/core/ux'
@@ -6,6 +7,8 @@ import {expect, fancy} from 'fancy-test'
 import nock from 'nock'
 import childProcess from 'node:child_process'
 import {EventEmitter} from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import * as sinon from 'sinon'
@@ -354,6 +357,38 @@ describe('Login facade', () => {
     await cmd.heroku.login({method: 'interactive'})
 
     expect(questions.find(question => question.name === 'email')?.default).to.equal('memory@example.com')
+  })
+
+  test.it('pre-fills the login.json account for a host without its own login state, and writes the host its own', async ctx => {
+    process.env.HEROKU_API_URL = 'https://api.staging.herokudev.com'
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heroku-login-'))
+    sinon.stub(process, 'platform').value(process.platform === 'win32' ? 'win32' : 'darwin')
+    const production = {dataDir, service: credentialServiceForHost('api.heroku.com')}
+    const staging = {dataDir, service: credentialServiceForHost('api.staging.herokudev.com')}
+    const questions: Array<{default?: string; name: string}> = []
+    sinon.stub(prompter, 'prompt').callsFake(async (promptQuestions: Array<{default?: string; name: string}>) => {
+      const [question] = promptQuestions
+      questions.push(question)
+      return question.name === 'email' ? {email: 'same@example.com'} : {password: 'password'}
+    })
+    nock('https://api.staging.herokudev.com').post('/oauth/authorizations').reply(200, {
+      access_token: {token: 'staging-token'},
+      user: {email: 'same@example.com'},
+    })
+
+    try {
+      await writeLoginState(production, 'same@example.com')
+      const cmd = new Command([], ctx.config)
+      cmd.config = Object.create(ctx.config, {dataDir: {value: dataDir}}) as Config
+
+      await cmd.heroku.login({method: 'interactive'})
+
+      expect(questions.find(question => question.name === 'email')?.default).to.equal('same@example.com')
+      expect(await readLoginState(staging)).to.deep.equal({account: 'same@example.com'})
+      expect(await readLoginState(production)).to.deep.equal({account: 'same@example.com'})
+    } finally {
+      fs.rmSync(dataDir, {force: true, recursive: true})
+    }
   })
 
   test.it('does not replace in-memory auth when login fails', async ctx => {

@@ -1,4 +1,4 @@
-import {nativeStorageSelected, readLoginState, resolveStoredAuth} from '@heroku/heroku-credential-manager'
+import {nativeStorageSelected, resolveStoredAuth} from '@heroku/heroku-credential-manager'
 import {type HerokuApiClientOptions, HerokuSDK} from '@heroku/sdk'
 import {execSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -9,6 +9,7 @@ import type {Completion, CompletionContext} from './completion-types.js'
 
 import {getAuth} from './credential-manager.js'
 import {resolveEnvToken} from './env-auth.js'
+import {readLoginStateOrDefault} from './login-state-coordinator.js'
 import {vars} from './vars.js'
 
 export const oneDay = 60 * 60 * 24
@@ -66,7 +67,7 @@ async function lookUpToken(ctx: CompletionContext): Promise<string | undefined> 
   const auth = await resolveStoredAuth({
     dataDir: ctx.config.dataDir,
     host: vars.apiHost,
-    storage: {getAuth, hasNativeStorage: nativeStorageSelected, readLoginState},
+    storage: {getAuth, hasNativeStorage: nativeStorageSelected, readLoginState: readLoginStateOrDefault},
   })
   return auth.found ? auth.token : undefined
 }

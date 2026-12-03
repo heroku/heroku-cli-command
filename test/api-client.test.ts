@@ -535,7 +535,28 @@ describe('api_client', () => {
       })
 
     test
-      .it('does not pass the login.json account to a custom HEROKU_HOST without its own state', async ctx => {
+      .it('looks up the login.json account under a custom HEROKU_HOST without its own state', async ctx => {
+        process.env.HEROKU_HOST = 'staging.heroku.com'
+        const received: Array<{account: string | undefined; service: string | undefined}> = []
+        setCredentialManagerProvider({
+          async getAuth(account, _host, service) {
+            received.push({account, service})
+            if (account !== 'same@example.com') throw new Error('No auth found')
+            return {account, token: 'staging-token'}
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        await writeLoginState(defaultAt(tmpDir), 'same@example.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        expect(await cmd.heroku.getAuthEntry()).to.deep.equal({account: 'same@example.com', token: 'staging-token'})
+        expect(received).to.deep.equal([{account: 'same@example.com', service: STAGING_SERVICE}])
+      })
+
+    test
+      .it('keeps login.json when its account misses under a custom HEROKU_HOST', async ctx => {
         process.env.HEROKU_HOST = 'staging.heroku.com'
         const received: Array<string | undefined> = []
         setCredentialManagerProvider({
@@ -553,7 +574,34 @@ describe('api_client', () => {
         expect(await cmd.heroku.getAuthEntry()).to.be.undefined
         await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
 
+        expect(received[0]).to.equal('production@example.com')
+        expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'production@example.com'})
+      })
+
+    test
+      .it('does not fall back to login.json when a custom HEROKU_HOST login state is invalid', async ctx => {
+        process.env.HEROKU_HOST = 'staging.heroku.com'
+        const received: Array<string | undefined> = []
+        setCredentialManagerProvider({
+          async getAuth(account) {
+            received.push(account)
+            throw new Error('No auth found')
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        const staging = {dataDir: tmpDir, service: STAGING_SERVICE}
+        await writeLoginState(defaultAt(tmpDir), 'production@example.com')
+        await writeLoginState(staging, 'staging@example.com')
+        fs.writeFileSync(loginStatePath(staging), '{malformed')
+        const cmd = new Command([], ctx.config)
+        cmd.config = {...ctx.config, dataDir: tmpDir} as Config
+
+        expect(await cmd.heroku.getAuthEntry()).to.be.undefined
+        await (cmd.heroku as unknown as {_authLifecycle: Promise<void>})._authLifecycle
+
         expect(received[0]).to.be.undefined
+        expect(fs.existsSync(loginStatePath(staging))).to.be.false
         expect(await readLoginState(defaultAt(tmpDir))).to.deep.equal({account: 'production@example.com'})
       })
 

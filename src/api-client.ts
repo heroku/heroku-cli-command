@@ -5,7 +5,6 @@ import {
   isMissingCredentialError,
   type LoginStateLocation,
   nativeStorageSelected,
-  readLoginState,
 } from '@heroku/heroku-credential-manager'
 import {HTTP, HTTPError, type HTTPRequestOptions} from '@heroku/http-call'
 import {CLIError, warn} from '@oclif/core/errors'
@@ -18,6 +17,7 @@ import {
   getLoginStateRevision,
   loginStateExists,
   type LoginStateRevision,
+  readLoginStateOrDefault,
 } from './login-state-coordinator.js'
 import {Login} from './login.js'
 import {Mutex} from './mutex.js'
@@ -369,7 +369,7 @@ export class APIClient {
           if (location) {
             loginStateRevision = await getLoginStateRevision(location)
             loginStatePresent = (await loginStateExists(location)) === true
-            cachedAccount = (await readLoginState(location))?.account
+            cachedAccount = (await readLoginStateOrDefault(location))?.account
           }
 
           const {account, token} = await getStoredAuth(cachedAccount, vars.apiHost, credentialServiceForHost(vars.apiHost))

@@ -1,7 +1,7 @@
 import type {Config} from '@oclif/core/interfaces'
 import type {ChildProcess} from 'node:child_process'
 
-import {nativeStorageSelected, readLoginState} from '@heroku/heroku-credential-manager'
+import {nativeStorageSelected} from '@heroku/heroku-credential-manager'
 import {
   Login as CredentialManagerLogin,
   type LoginOptions as CredentialManagerLoginOptions,
@@ -25,6 +25,7 @@ import {
 import {getAuth, removeAuth, saveAuth} from './credential-manager.js'
 import {
   deleteLoginStateCoordinated,
+  readLoginStateOrDefault,
   writeLoginStateCoordinated,
 } from './login-state-coordinator.js'
 import {prompter} from './prompter.js'
@@ -123,7 +124,7 @@ export class Login {
         return {account: entry.account, token: entry.token}
       },
       hasNativeStorage: nativeStorageSelected,
-      readLoginState,
+      readLoginState: readLoginStateOrDefault,
       removeAuth: remoteOnly ? async () => {} : removeAuth,
       saveAuth: remoteOnly ? async () => {} : saveAuth,
       writeLoginState: remoteOnly ? async () => {} : writeLoginStateCoordinated,
