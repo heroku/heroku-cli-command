@@ -10,6 +10,28 @@ With this major version release we will be improving the security by storing aut
 
 * remove dual write for credential storage ([#389](https://github.com/heroku/heroku-cli-command/issues/389)) ([e50b5be](https://github.com/heroku/heroku-cli-command/commit/e50b5be106f7997d85f7a5a53ff06ff1eadecb9c))
 
+## [14.0.0-beta.5](https://github.com/heroku/heroku-cli-command/compare/command-v14.0.0-beta.4...command-v14.0.0-beta.5) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* keep login state per credential service (W-25093238) ([#471](https://github.com/heroku/heroku-cli-command/issues/471))
+
+### Features
+
+* **beta:** refresh from v14.0.0 ([6bb2337](https://github.com/heroku/heroku-cli-command/commit/6bb23379f9878224c8292d88defb24be2f70eb8d))
+
+
+### Bug Fixes
+
+* keep login state per credential service (W-25093238) ([#471](https://github.com/heroku/heroku-cli-command/issues/471)) ([be3111b](https://github.com/heroku/heroku-cli-command/commit/be3111b7b97a37df190058608c5187700b98ce45))
+* keep login state when the stored credential is on another service or reappears (W-25093238) ([#470](https://github.com/heroku/heroku-cli-command/issues/470)) ([1d2ba7e](https://github.com/heroku/heroku-cli-command/commit/1d2ba7edb888f52988eee7a33871a6239d2d41b7))
+
+
+### Dependencies
+
+* bump @heroku/heroku-fetch to 0.5.0 and @heroku/sdk to 0.16.0 (W-25078827) ([#469](https://github.com/heroku/heroku-cli-command/issues/469)) ([1d532b0](https://github.com/heroku/heroku-cli-command/commit/1d532b089839e899c0e0614744212cc01609d895))
+
 ## [14.0.0-beta.4](https://github.com/heroku/heroku-cli-command/compare/command-v14.0.0-beta.3...command-v14.0.0-beta.4) (2026-11-13)
 
 
