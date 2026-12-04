@@ -1,8 +1,6 @@
-import {resolveServiceBaseUrl} from '@heroku/heroku-fetch'
+import {isTrustedHerokuHost, resolveServiceBaseUrl} from '@heroku/heroku-fetch'
 import {ux} from '@oclif/core/ux'
 import * as url from 'node:url'
-
-import {ALLOWED_HEROKU_DOMAINS, LOCALHOST_DOMAINS} from './api-client.js'
 
 export class Vars {
   /** Invalid `HEROKU_HOST` values already warned about, so a value is reported once per process, not on every read. */
@@ -72,7 +70,7 @@ export class Vars {
   get host(): string {
     const {envHost} = this
 
-    if (envHost && !this.isValidHerokuHost(envHost)) {
+    if (envHost && !isTrustedHerokuHost(envHost)) {
       if (!this.warnedHosts.has(envHost)) {
         this.warnedHosts.add(envHost)
         ux.warn(`Invalid HEROKU_HOST '${envHost}' - using default`)
@@ -101,26 +99,6 @@ export class Vars {
     return process.env.HEROKU_CLOUD === 'staging'
       ? 'https://particleboard-staging-cloud.herokuapp.com'
       : 'https://particleboard.heroku.com'
-  }
-
-  private isValidHerokuHost(host: string): boolean {
-    // Match against the parsed hostname (no scheme, port, path, or userinfo) so
-    // comparisons are exact. A substring test accepts hostile values such as
-    // `localhost.attacker.example` or the `evil.com` in `api.heroku.com@evil.com`,
-    // which would then be handed the CLI auth token.
-    const hostname = this.parseHostname(host)
-    if (!hostname) return false
-
-    return ALLOWED_HEROKU_DOMAINS.some(domain => hostname === domain || hostname.endsWith(`.${domain}`)) || LOCALHOST_DOMAINS.includes(hostname)
-  }
-
-  private parseHostname(host: string): string | undefined {
-    try {
-      const withScheme = /^https?:\/\//i.test(host) ? host : `https://${host}`
-      return new URL(withScheme).hostname
-    } catch {
-      return undefined
-    }
   }
 }
 

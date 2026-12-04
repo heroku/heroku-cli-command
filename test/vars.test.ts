@@ -150,6 +150,21 @@ describe('vars', () => {
     expect(() => vars.apiUrl).to.throw('HEROKU_HOST must use a heroku.com')
   })
 
+  it('rejects a HEROKU_HOST that uses plain http:// for a remote host', () => {
+    const fresh = new Vars()
+    const stderr = sinon.stub(process.stderr, 'write').returns(true)
+    try {
+      process.env.HEROKU_HOST = 'http://staging.heroku.com'
+      expect(fresh.host).to.equal('heroku.com')
+      expect(fresh.gitHost).to.equal('heroku.com')
+      expect(() => fresh.apiUrl).to.throw('HEROKU_HOST must use https:// unless it points at localhost')
+    } finally {
+      stderr.restore()
+    }
+
+    expect(stderr.args.map(([chunk]) => String(chunk)).join('')).to.include("Invalid HEROKU_HOST 'http://staging.heroku.com'")
+  })
+
   it('warns about an invalid HEROKU_HOST once per value, however often it is read', () => {
     const fresh = new Vars()
     const stderr = sinon.stub(process.stderr, 'write').returns(true)

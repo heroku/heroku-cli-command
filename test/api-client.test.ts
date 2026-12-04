@@ -1617,6 +1617,32 @@ describe('api_client', () => {
       expect(body).to.deep.equal([{name: 'myapp'}])
     })
 
+  describe('which hosts get the token', () => {
+    for (const origin of ['https://api.staging.herokudev.com', 'https://api.heroku.com', 'http://localhost:5001', 'https://127.0.0.1:5001']) {
+      test
+        .it(`sends the token to ${origin}`, async ctx => {
+          const host = nock(origin, {reqheaders: {authorization: 'Bearer mypass'}})
+          host.get('/apps').reply(200, [])
+
+          const cmd = new Command([], ctx.config)
+          await cmd.heroku.get(`${origin}/apps`)
+          host.done()
+        })
+    }
+
+    for (const origin of ['http://api.heroku.com', 'https://heroku.com.example.com', 'https://example.herokuapp.com', 'https://example.com']) {
+      test
+        .it(`doesn't send the token to ${origin}`, async ctx => {
+          const host = nock(origin, {badheaders: ['authorization']})
+          host.get('/apps').reply(200, [])
+
+          const cmd = new Command([], ctx.config)
+          await cmd.heroku.get(`${origin}/apps`)
+          host.done()
+        })
+    }
+  })
+
   test
     .it('can override authorization header', async ctx => {
       api = nock('https://api.heroku.com', {
