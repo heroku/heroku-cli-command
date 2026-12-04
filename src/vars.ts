@@ -92,13 +92,15 @@ export class Vars {
     return `git.${this.host}`
   }
 
-  // This should be fixed after we make our staging hostnames consistent throughout all services
-  // changing the staging cloud URL to `particleboard.staging.herokudev.com`.
+  /**
+   * The Particleboard URL. Throws if `HEROKU_PARTICLEBOARD_URL` isn't a trusted host.
+   */
   get particleboardUrl(): string {
-    if (this.envParticleboardUrl) return this.envParticleboardUrl
-    return process.env.HEROKU_CLOUD === 'staging'
-      ? 'https://particleboard-staging-cloud.herokuapp.com'
-      : 'https://particleboard.heroku.com'
+    if (!this.envParticleboardUrl?.trim() && process.env.HEROKU_CLOUD === 'staging') {
+      return 'https://particleboard-staging-cloud.herokuapp.com'
+    }
+
+    return resolveServiceBaseUrl('particleboard')
   }
 }
 

@@ -191,7 +191,7 @@ export class APIClient {
             targetUrl = new URL(url, vars.apiUrl)
           }
 
-          // heroku-fetch owns the rule: a Heroku domain over https://, or loopback over http:// or https://.
+          // Only send the token to trusted hosts.
           if (isTrustedHerokuHost(targetUrl)) {
             auth = await self.getAuth()
             opts.headers.authorization = `Bearer ${auth}`

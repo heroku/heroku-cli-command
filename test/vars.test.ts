@@ -184,12 +184,29 @@ describe('vars', () => {
   })
 
   it('respects HEROKU_PARTICLEBOARD_URL', () => {
-    process.env.HEROKU_PARTICLEBOARD_URL = 'https://customhost'
-    expect(vars.particleboardUrl).to.equal('https://customhost')
+    process.env.HEROKU_PARTICLEBOARD_URL = 'https://particleboard.staging.herokudev.com'
+    expect(vars.particleboardUrl).to.equal('https://particleboard.staging.herokudev.com')
+    process.env.HEROKU_PARTICLEBOARD_URL = 'particleboard-staging-cloud.herokuapp.com'
+    expect(vars.particleboardUrl).to.equal('https://particleboard-staging-cloud.herokuapp.com')
+    process.env.HEROKU_PARTICLEBOARD_URL = 'http://localhost:5001'
+    expect(vars.particleboardUrl).to.equal('http://localhost:5001')
   })
+
+  for (const value of ['https://customhost', 'https://evil.herokuapp.com', 'http://particleboard.heroku.com', 'https://particleboard.heroku.com/v1']) {
+    it(`rejects HEROKU_PARTICLEBOARD_URL=${value}`, () => {
+      process.env.HEROKU_PARTICLEBOARD_URL = value
+      expect(() => vars.particleboardUrl).to.throw(/^HEROKU_PARTICLEBOARD_URL must /)
+    })
+  }
 
   it('respects HEROKU_CLOUD', () => {
     process.env.HEROKU_CLOUD = 'staging'
     expect(vars.particleboardUrl).to.equal('https://particleboard-staging-cloud.herokuapp.com')
+  })
+
+  it('prefers HEROKU_PARTICLEBOARD_URL over HEROKU_CLOUD', () => {
+    process.env.HEROKU_CLOUD = 'staging'
+    process.env.HEROKU_PARTICLEBOARD_URL = 'https://particleboard.heroku.com'
+    expect(vars.particleboardUrl).to.equal('https://particleboard.heroku.com')
   })
 })

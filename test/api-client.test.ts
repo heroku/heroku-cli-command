@@ -1726,6 +1726,15 @@ describe('api_client', () => {
 
   describe('request for Account Info endpoint', () => {
     test
+      .it('fails the request, sending nothing, when HEROKU_PARTICLEBOARD_URL is not a trusted host', async ctx => {
+        process.env.HEROKU_PARTICLEBOARD_URL = 'https://particleboard.example.com'
+
+        const cmd = new Command([], ctx.config)
+        await chaiExpect(cmd.heroku.get('/account')).to.be.rejectedWith(/^HEROKU_PARTICLEBOARD_URL must use a heroku\.com/)
+        expect(nock.pendingMocks()).to.deep.equal([])
+      })
+
+    test
       .it('sends requests to Platform API and Particleboard', async ctx => {
         api = nock('https://api.heroku.com', {
           reqheaders: {authorization: 'Bearer mypass'},
