@@ -6,6 +6,7 @@ import {
   type LoginStateLocation,
   nativeStorageSelected,
 } from '@heroku/heroku-credential-manager'
+import {isTrustedHerokuHost} from '@heroku/heroku-fetch'
 import {HTTP, HTTPError, type HTTPRequestOptions} from '@heroku/http-call'
 import {CLIError, warn} from '@oclif/core/errors'
 import {ux} from '@oclif/core/ux'
@@ -26,9 +27,6 @@ import {prompter} from './prompter.js'
 import {RequestId, requestIdHeader} from './request-id.js'
 import {vars} from './vars.js'
 import {yubikey} from './yubikey.js'
-
-export const ALLOWED_HEROKU_DOMAINS = Object.freeze(['heroku.com', 'herokai.com', 'herokuspace.com', 'herokudev.com'])
-export const LOCALHOST_DOMAINS = Object.freeze(['localhost', '127.0.0.1', '[::1]'])
 
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export namespace APIClient {
@@ -193,10 +191,8 @@ export class APIClient {
             targetUrl = new URL(url, vars.apiUrl)
           }
 
-          const isHerokuApi = ALLOWED_HEROKU_DOMAINS.some(domain => targetUrl.hostname.endsWith(`.${domain}`) || targetUrl.hostname === domain)
-          const isLocalhost = LOCALHOST_DOMAINS.includes(targetUrl.hostname)
-
-          if (isHerokuApi || isLocalhost) {
+          // Only send the token to trusted hosts.
+          if (isTrustedHerokuHost(targetUrl)) {
             auth = await self.getAuth()
             opts.headers.authorization = `Bearer ${auth}`
           }

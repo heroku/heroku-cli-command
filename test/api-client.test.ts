@@ -1617,6 +1617,32 @@ describe('api_client', () => {
       expect(body).to.deep.equal([{name: 'myapp'}])
     })
 
+  describe('which hosts get the token', () => {
+    for (const origin of ['https://api.staging.herokudev.com', 'https://api.heroku.com', 'http://localhost:5001', 'https://127.0.0.1:5001', 'http://[::1]:5001']) {
+      test
+        .it(`sends the token to ${origin}`, async ctx => {
+          const host = nock(origin, {reqheaders: {authorization: 'Bearer mypass'}})
+          host.get('/apps').reply(200, [])
+
+          const cmd = new Command([], ctx.config)
+          await cmd.heroku.get(`${origin}/apps`)
+          host.done()
+        })
+    }
+
+    for (const origin of ['http://api.heroku.com', 'https://heroku.com.example.com', 'https://example.herokuapp.com', 'https://example.com', 'http://localhost.example.com', 'https://api_x.heroku.com']) {
+      test
+        .it(`doesn't send the token to ${origin}`, async ctx => {
+          const host = nock(origin, {badheaders: ['authorization']})
+          host.get('/apps').reply(200, [])
+
+          const cmd = new Command([], ctx.config)
+          await cmd.heroku.get(`${origin}/apps`)
+          host.done()
+        })
+    }
+  })
+
   test
     .it('can override authorization header', async ctx => {
       api = nock('https://api.heroku.com', {
@@ -1699,6 +1725,49 @@ describe('api_client', () => {
   })
 
   describe('request for Account Info endpoint', () => {
+    for (const path of ['/account', '/teams/myteam']) {
+      test
+        .it(`fails GET ${path}, sending nothing, when HEROKU_PARTICLEBOARD_URL is not a trusted host`, async ctx => {
+          process.env.HEROKU_PARTICLEBOARD_URL = 'https://particleboard.example.com'
+          const platform = nock('https://api.heroku.com').get(path).reply(200, {})
+          const particleboard = nock('https://particleboard.example.com').get(path).reply(200, {})
+
+          const cmd = new Command([], ctx.config)
+          await chaiExpect(cmd.heroku.get(path)).to.be.rejectedWith(/^HEROKU_PARTICLEBOARD_URL must use a heroku\.com/)
+          expect(platform.isDone()).to.equal(false)
+          expect(particleboard.isDone()).to.equal(false)
+          nock.cleanAll()
+        })
+    }
+
+    test
+      .it('still sends requests that don\'t fetch delinquency when HEROKU_PARTICLEBOARD_URL is not a trusted host', async ctx => {
+        process.env.HEROKU_PARTICLEBOARD_URL = 'https://particleboard.example.com'
+        api.get('/apps').reply(200, [])
+
+        const cmd = new Command([], ctx.config)
+        const {body} = await cmd.heroku.get('/apps')
+        expect(body).to.deep.equal([])
+      })
+
+    for (const [env, origin] of [
+      [{HEROKU_PARTICLEBOARD_URL: 'https://particleboard.staging.herokudev.com'}, 'https://particleboard.staging.herokudev.com'],
+      [{HEROKU_CLOUD: 'staging'}, 'https://particleboard-staging-cloud.herokuapp.com'],
+    ] as const) {
+      test
+        .it(`sends the delinquency request to ${origin} with ${Object.keys(env)[0]}`, async ctx => {
+          Object.assign(process.env, env)
+          const platform = nock('https://api.heroku.com').get('/account').reply(200, {id: 'myid'})
+          const particleboard = nock(origin, {reqheaders: {authorization: 'Bearer mypass'}})
+          particleboard.get('/account').reply(200, {})
+
+          const cmd = new Command([], ctx.config)
+          await cmd.heroku.get('/account')
+          platform.done()
+          particleboard.done()
+        })
+    }
+
     test
       .it('sends requests to Platform API and Particleboard', async ctx => {
         api = nock('https://api.heroku.com', {

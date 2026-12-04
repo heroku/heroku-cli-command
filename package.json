@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@heroku/heroku-credential-manager": "^0.4.0",
-    "@heroku/heroku-fetch": "^0.5.1",
+    "@heroku/heroku-fetch": "^0.5.2",
     "@heroku/http-call": "5.5.2",
     "@heroku/js-blanket": "^1.4.0",
     "@heroku/sdk": "^0.16.0",
