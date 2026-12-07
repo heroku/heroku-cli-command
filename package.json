@@ -80,6 +80,20 @@
   "types": "./lib/index.d.ts",
   "overrides": {
     "serialize-javascript": "^7.1.4",
-    "diff": "^8.0.3"
+    "diff": "^8.0.3",
+    "@oclif/core": {
+      "minimatch": "^11.0.10"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.10"
+    },
+    "mocha": {
+      "minimatch": "^11.0.10",
+      "glob": "^14.0.6"
+    },
+    "test-exclude": {
+      "minimatch": "^11.0.10",
+      "glob": "^14.0.6"
+    }
   }
 }
