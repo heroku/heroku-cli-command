@@ -10,6 +10,15 @@ With this major version release we will be improving the security by storing aut
 
 * remove dual write for credential storage ([#389](https://github.com/heroku/heroku-cli-command/issues/389)) ([e50b5be](https://github.com/heroku/heroku-cli-command/commit/e50b5be106f7997d85f7a5a53ff06ff1eadecb9c))
 
+## [13.2.8](https://github.com/heroku/heroku-cli-command/compare/command-v13.2.7...command-v13.2.8) (2026-12-10)
+
+
+### Dependencies
+
+* bump cross-spawn from 7.0.6 to 7.1.2 ([#475](https://github.com/heroku/heroku-cli-command/issues/475)) ([81f9eca](https://github.com/heroku/heroku-cli-command/commit/81f9eca02d22c5bd1fb9d5c7e25b36420b0abefd))
+* bump fast-xml-parser from 5.12.0 to 5.12.1 ([#473](https://github.com/heroku/heroku-cli-command/issues/473)) ([b1782e7](https://github.com/heroku/heroku-cli-command/commit/b1782e75d36f1944a357478319527a1e4d5b07c1))
+* override minimatch and glob to patched majors (security) ([#477](https://github.com/heroku/heroku-cli-command/issues/477)) ([bc5c987](https://github.com/heroku/heroku-cli-command/commit/bc5c9878ea910b3cfb3f0372e46017751b9cf652))
+
 ## [13.2.7](https://github.com/heroku/heroku-cli-command/compare/command-v13.2.6...command-v13.2.7) (2026-11-18)
 
 
