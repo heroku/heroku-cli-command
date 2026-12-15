@@ -1193,4 +1193,83 @@ describe('api_client', () => {
         expect(request.getHeader(requestIdHeader)).to.deep.equal(',normal-request-id')
       })
   })
+
+  describe('granular token scope errors', () => {
+    const scoped = {apps: [{id: 'uuid-a', name: 'token-scopes-a'}], grants: [{scope: 'app:uuid-a.addons.read'}]}
+    const getError = async (cmd: Command, path: string) => {
+      try {
+        await cmd.heroku.get(path)
+      } catch (error: any) {
+        await cmd.catch(error).catch(() => {})
+        return error
+      }
+
+      throw new Error('expected an error')
+    }
+
+    test
+      .it('adds the whoami line to an insufficient_scope 403 and does not retry or log in', async ctx => {
+        api.get('/apps/my-app/addons').reply(403, {app: {id: 'u', name: 'my-app'}, id: 'insufficient_scope', message: "This token's scope doesn't allow this on my-app."})
+        const cmd = new Command([], ctx.config)
+        const login = sinon.stub(cmd.heroku, 'login').rejects(new Error('login called'))
+        const error = await getError(cmd, '/apps/my-app/addons')
+        expect(error.message).to.equal("This token's scope doesn't allow this on my-app.\n\nError ID: insufficient_scope\nApp: my-app\nRun `heroku whoami` to see this token's access.")
+        expect(login.called).to.be.false
+      })
+
+    test
+      .it('does not add the whoami line to other 403s', async ctx => {
+        api.get('/apps/my-app').reply(403, {id: 'forbidden', message: 'Forbidden'})
+        const error = await getError(new Command([], ctx.config), '/apps/my-app')
+        expect(error.message).to.not.include('whoami')
+      })
+
+    test
+      .it('404 for an app a scoped token does not reach says so, once per process', async ctx => {
+        api.get('/apps/other-app').reply(404, {id: 'not_found', message: "Couldn't find that app.", resource: 'app'})
+        api.get('/oauth/authorizations/current').reply(200, scoped)
+        api.get('/apps/another').reply(404, {id: 'not_found', message: "Couldn't find that app.", resource: 'app'})
+        const cmd = new Command([], ctx.config)
+        const error = await getError(cmd, '/apps/other-app')
+        expect(error.message).to.equal("Couldn't find that app.\n\nError ID: not_found\nother-app isn't one of this token's apps, or doesn't exist")
+        const second = await getError(cmd, '/apps/another')
+        expect(second.message).to.not.include("isn't one of")
+      })
+
+    test
+      .it('404 for an app in the token apps (by name or id) adds nothing', async ctx => {
+        api.get('/apps/uuid-a').reply(404, {id: 'not_found', message: 'gone', resource: 'app'})
+        api.get('/oauth/authorizations/current').reply(200, scoped)
+        const error = await getError(new Command([], ctx.config), '/apps/uuid-a')
+        expect(error.message).to.equal('gone\n\nError ID: not_found')
+      })
+
+    test
+      .it('404 with a static token (no grants) or a token reaching every app adds nothing', async ctx => {
+        api.get('/apps/x').reply(404, {id: 'not_found', message: 'gone', resource: 'app'})
+        api.get('/oauth/authorizations/current').reply(200, {apps: null, grants: []})
+        const error = await getError(new Command([], ctx.config), '/apps/x')
+        expect(error.message).to.equal('gone\n\nError ID: not_found')
+      })
+
+    test
+      .it('does nothing extra when /current fails, and never logs in', async ctx => {
+        api.get('/apps/x').reply(404, {id: 'not_found', message: 'gone', resource: 'app'})
+        api.get('/oauth/authorizations/current').reply(401, {id: 'unauthorized', message: 'no'})
+        const cmd = new Command([], ctx.config)
+        const login = sinon.stub(cmd.heroku, 'login').rejects(new Error('login called'))
+        const error = await getError(cmd, '/apps/x')
+        expect(error.message).to.equal('gone\n\nError ID: not_found')
+        expect(login.called).to.be.false
+      })
+
+    test
+      .it('does not call /current for a 404 that is not about an app, or when the caller catches the error', async ctx => {
+        api.get('/apps/x/addons/y').reply(404, {id: 'not_found', message: 'gone', resource: 'add-on'})
+        api.get('/apps/z').reply(404, {id: 'not_found', message: 'gone', resource: 'app'})
+        const cmd = new Command([], ctx.config)
+        await getError(cmd, '/apps/x/addons/y')
+        await cmd.heroku.get('/apps/z').catch(() => {})
+      })
+  })
 })

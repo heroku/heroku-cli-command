@@ -2,7 +2,7 @@ import {Command as Base} from '@oclif/core/command'
 import {CLIError} from '@oclif/core/errors'
 import * as Flags from '@oclif/core/flags'
 
-import {APIClient, IOptions} from './api-client.js'
+import {APIClient, HerokuAPIError, IOptions} from './api-client.js'
 
 export abstract class Command extends Base {
   /**
@@ -48,6 +48,11 @@ export abstract class Command extends Base {
     }
     this._heroku = new APIClient(this.config, options)
     return this._heroku
+  }
+
+  async catch(err: Error & {exitCode?: number}): Promise<any> {
+    if (err instanceof HerokuAPIError) await err.addHint()
+    return super.catch(err)
   }
 
   async init(): Promise<void> {

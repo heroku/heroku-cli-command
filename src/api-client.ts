@@ -44,6 +44,8 @@ export interface IHerokuAPIErrorOptions {
 
 export class HerokuAPIError extends CLIError {
   body: IHerokuAPIErrorOptions
+  /** Resolves an extra line for the message. Called only when the error is about to be shown (see Command.catch). */
+  hint?: () => Promise<string | undefined>
   http: HTTPError
 
   constructor(httpError: HTTPError) {
@@ -54,10 +56,22 @@ export class HerokuAPIError extends CLIError {
     if (options.id) info.push(`Error ID: ${options.id}`)
     if (options.app && options.app.name) info.push(`App: ${options.app.name}`)
     if (options.url) info.push(`See ${options.url} for more information.`)
+    if (options.id === 'insufficient_scope') info.push('Run `heroku whoami` to see this token\'s access.')
     if (info.length > 0) super([options.message, '', ...info].join('\n'))
     else super(options.message)
     this.http = httpError
     this.body = options
+  }
+
+  /** Appends the hint, if any, to the message. Never throws. */
+  async addHint(): Promise<void> {
+    const {hint} = this
+    delete this.hint
+    if (!hint) return
+    try {
+      const line = await hint()
+      if (line) this.message = `${this.message}\n${line}`
+    } catch {}
   }
 }
 
@@ -67,6 +81,8 @@ export class APIClient {
   preauthPromises: {[k: string]: Promise<HTTP<any>>}
   private _account?: string
   private _auth?: string
+  /** The hint's lookup runs at most once per process. */
+  private _hintChecked = false
   private readonly _login: Login
   private _particleboard!: ParticleboardClient
   /** In-flight dedupe for concurrent getAuthEntry() calls before resolution completes. */
@@ -243,7 +259,12 @@ export class APIClient {
             }
           }
 
-          throw new HerokuAPIError(error)
+          const apiError = new HerokuAPIError(error)
+          if (error.http.statusCode === 404 && error.body?.resource === 'app' && opts.retryAuth !== false) {
+            apiError.hint = () => self.scopedAppHint(url)
+          }
+
+          throw apiError
         }
       }
 
@@ -412,6 +433,24 @@ export class APIClient {
 
   request<T>(url: string, options: APIClient.Options = {}) {
     return this.http.request<T>(url, options)
+  }
+
+  /**
+   * For a 404 on /apps/<app>: if the token is scoped and its apps don't include <app>, say so.
+   * One GET /oauth/authorizations/current, never retried or prompted; any failure adds nothing.
+   */
+  async scopedAppHint(requestUrl: string): Promise<string | undefined> {
+    if (this._hintChecked) return
+    this._hintChecked = true
+    const match = new URL(requestUrl, vars.apiUrl).pathname.match(/^\/apps\/([^/]+)/)
+    if (!match) return
+    const app = decodeURIComponent(match[1])
+    try {
+      const {body} = await this.get<{apps?: Array<{id: string; name: string}> | null; grants?: unknown[]}>('/oauth/authorizations/current', {retryAuth: false})
+      if (!Array.isArray(body.grants) || body.grants.length === 0 || !Array.isArray(body.apps)) return
+      if (body.apps.some(a => a.name === app || a.id === app)) return
+      return `${app} isn't one of this token's apps, or doesn't exist`
+    } catch {}
   }
 
   setAuthEntry(entry: AuthEntry | undefined) {
