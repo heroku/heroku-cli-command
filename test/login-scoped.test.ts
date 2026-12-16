@@ -158,6 +158,19 @@ describe('scoped login (device grant)', () => {
 
   test
     .stderr()
+    .it("doesn't arm the 10-minute login timer: the code's expiry ends the wait", async ctx => {
+      const timers = sinon.spy(globalThis, 'setTimeout')
+      identity.post('/oauth/device_authorization').reply(200, GRANT)
+      tokenRequest().reply(200, {access_token: TOKEN})
+
+      await new Command([], ctx.config).heroku.login({device: true, template: 'scale'})
+
+      expect(timers.args.map(a => a[1])).not.to.include(1000 * 60 * 10)
+      expect(saved).to.have.length(1)
+    })
+
+  test
+    .stderr()
     .it('reports the identity host\'s refusal of the request (a static scope, say)', async ctx => {
       identity.post('/oauth/device_authorization').reply(400, {error: 'invalid_scope', error_description: 'static scopes are not allowed'})
 

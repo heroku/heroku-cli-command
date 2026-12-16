@@ -88,13 +88,16 @@ export class Login {
   async login(opts: Login.Options = {}): Promise<void> {
     let loggedIn = false
     try {
-      // timeout after 10 minutes
-      setTimeout(() => {
-        if (!loggedIn) ux.error('timed out')
-      }, 1000 * 60 * 10).unref()
+      const scoped = Boolean(opts.scope?.length || opts.template)
+      // timeout after 10 minutes. Not for a scoped login: its poll ends when the code expires (the grant's
+      // expires_in, also 10 minutes), and this timer's error, thrown from a timer, would crash the CLI first.
+      if (!scoped) {
+        setTimeout(() => {
+          if (!loggedIn) ux.error('timed out')
+        }, 1000 * 60 * 10).unref()
+      }
 
       if (process.env.HEROKU_API_KEY) ux.error('Cannot log in with HEROKU_API_KEY set: unset HEROKU_API_KEY first; it wins over any login')
-      const scoped = Boolean(opts.scope?.length || opts.template)
       if (scoped) {
         if (opts.scope?.length && opts.template) ux.error('--scope and --template cannot be used together')
         if (opts.template && !templateScopes(opts.template)) {
