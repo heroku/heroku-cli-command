@@ -20,6 +20,7 @@ const test = fancy.add('config', () => new Config({root: resolve(__dirname, '../
 
 const TOKEN = 'HRKU-device-secret-token'
 const CLIENT = '9f3e1c13-5c0b-4e13-9c13-c11000000013'
+const USER_ID = '5ea5e1d0-0000-4000-8000-000000000001'
 const GRANT = {
   device_code: 'dev-code-123',
   expires_in: 600,
@@ -33,7 +34,6 @@ const parse = (body: string) => Object.fromEntries(new URLSearchParams(body))
 
 describe('scoped login (device grant)', () => {
   let identity: nock.Scope
-  let api: nock.Scope
   let sleep: sinon.SinonStub
   let saved: Array<{account: string, token: string}>
   let savedKey: string | undefined
@@ -42,7 +42,6 @@ describe('scoped login (device grant)', () => {
     savedKey = process.env.HEROKU_API_KEY
     delete process.env.HEROKU_API_KEY
     identity = nock('https://id.heroku.com')
-    api = nock('https://api.heroku.com')
     sleep = sinon.stub(Login.prototype as any, 'sleep').resolves()
     saved = []
     setCredentialManagerProvider({
@@ -71,15 +70,13 @@ describe('scoped login (device grant)', () => {
 
   test
     .stderr()
-    .it('asks for the device grant, prints the URL and code, then saves the token and the email', async ctx => {
+    .it('asks for the device grant, prints the URL and code, then saves the token under the user id', async ctx => {
       let sent: Record<string, string> = {}
       identity.post('/oauth/device_authorization', body => {
         sent = parse(body as any)
         return true
       }).reply(200, GRANT)
-      tokenRequest().reply(200, {access_token: TOKEN, token_type: 'Bearer'})
-      api.get('/oauth/authorizations/current').matchHeader('authorization', `Bearer ${TOKEN}`)
-        .reply(200, {description: 'Heroku CLI: host', user: {email: 'a@example.com'}})
+      tokenRequest().reply(200, {access_token: TOKEN, token_type: 'Bearer', user_id: USER_ID})
 
       const cmd = new Command([], ctx.config)
       await cmd.heroku.login({
@@ -97,7 +94,9 @@ describe('scoped login (device grant)', () => {
       expect(ctx.stderr).to.contain('WDJB-MJHT')
       expect(ctx.stderr).to.contain('expires in 10 minutes')
       expect(ctx.stderr).not.to.contain(TOKEN)
-      expect(saved).to.deep.equal([{account: 'a@example.com', token: TOKEN}])
+      expect(saved).to.deep.equal([{account: USER_ID, token: TOKEN}])
+      // no /account and no /oauth/authorizations/current: the email needs `identity`
+      expect(nock.pendingMocks()).to.deep.equal([])
     })
 
   test
@@ -106,7 +105,6 @@ describe('scoped login (device grant)', () => {
       identity.post('/oauth/device_authorization').reply(200, GRANT)
       tokenRequest().times(2).reply(400, {error: 'authorization_pending'})
       tokenRequest().reply(200, {access_token: TOKEN})
-      api.get('/oauth/authorizations/current').reply(200, {user: {email: 'a@example.com'}})
 
       await new Command([], ctx.config).heroku.login({device: true, template: 'scale'})
 
@@ -121,7 +119,6 @@ describe('scoped login (device grant)', () => {
       tokenRequest().reply(400, {error: 'slow_down'})
       tokenRequest().reply(400, {error: 'authorization_pending'})
       tokenRequest().reply(200, {access_token: TOKEN})
-      api.get('/oauth/authorizations/current').reply(200, {user: {email: 'a@example.com'}})
 
       await new Command([], ctx.config).heroku.login({device: true, template: 'scale'})
 
@@ -212,18 +209,13 @@ describe('scoped login (device grant)', () => {
 
   test
     .stderr()
-    .it('fails when the token\'s authorization has no email', async ctx => {
+    .it('saves a placeholder login when the token response has no user id', async ctx => {
       identity.post('/oauth/device_authorization').reply(200, GRANT)
       tokenRequest().reply(200, {access_token: TOKEN})
-      api.get('/oauth/authorizations/current').reply(200, {})
 
-      let message = ''
-      await new Command([], ctx.config).heroku.login({device: true, template: 'scale'}).catch(error => {
-        message = error.message
-      })
+      await new Command([], ctx.config).heroku.login({device: true, template: 'scale'})
 
-      expect(message).to.contain('has no email')
-      expect(saved).to.deep.equal([])
+      expect(saved).to.deep.equal([{account: 'scoped-login', token: TOKEN}])
     })
 
   test
@@ -238,7 +230,6 @@ describe('scoped login (device grant)', () => {
           return true
         }).reply(200, GRANT)
         nock('https://id.example.test').post('/oauth/token').reply(200, {access_token: TOKEN})
-        api.get('/oauth/authorizations/current').reply(200, {user: {email: 'a@example.com'}})
 
         await new Command([], ctx.config).heroku.login({device: true, template: 'scale'})
         expect(sent.client_id).to.equal('other-client')
@@ -262,7 +253,7 @@ describe('scoped login (device grant)', () => {
       try {
         identity.post('/oauth/device_authorization').reply(200, GRANT)
         tokenRequest().reply(200, {access_token: TOKEN})
-        api.get('/oauth/authorizations/current').reply(200, {user: {email: 'a@example.com'}})
+
         await new Command([], ctx.config).heroku.login({device: true, template: 'scale'})
       } finally {
         debug.disable()

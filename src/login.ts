@@ -338,8 +338,9 @@ export class Login {
   }
 
   // A scoped login: an RFC 8628 device grant at the identity host. The person approves in a browser, signed in at
-  // id.heroku.com; the CLI polls, then reads the email from /oauth/authorizations/current (a scoped token can't read
-  // /account). The token is never printed.
+  // id.heroku.com; the CLI polls. A scoped token can't read /account, and GET /oauth/authorizations/current has no
+  // user profile (E5: the email needs `identity`), so the netrc entry's login is the user id from the token response.
+  // The token is never printed.
   private async device(opts: Login.Options): Promise<NetrcEntry> {
     const scope = opts.scope?.length ? opts.scope : templateScopes(opts.template!)!
     const clientId = process.env.HEROKU_OAUTH_CLIENT_ID || CLI_CLIENT_ID
@@ -377,16 +378,12 @@ export class Login {
     }
 
     ux.action.start('heroku: Waiting for approval')
-    const token = await this.pollDeviceToken(grant, clientId, formHeaders)
+    const {token, userId} = await this.pollDeviceToken(grant, clientId, formHeaders)
     ux.action.stop()
 
-    ux.action.start('Logging in')
-    const {body: current} = await HTTP.get<{user?: {email?: string}}>(`${vars.apiUrl}/oauth/authorizations/current`, headers(token))
-    ux.action.stop()
-    const email = current.user?.email
-    if (!email) ux.error('Logged in, but the token\'s authorization has no email')
-    this.heroku.setAuthEntry({account: email, token})
-    return {login: email, password: token}
+    const login = userId || 'scoped-login'
+    this.heroku.setAuthEntry({account: login, token})
+    return {login, password: token}
   }
 
   private getLoginMethodFromPromptKey(key: string): 'browser' {
@@ -467,7 +464,7 @@ export class Login {
     }
   }
 
-  private async pollDeviceToken(grant: DeviceAuthorization, clientId: string, formHeaders: Record<string, string>): Promise<string> {
+  private async pollDeviceToken(grant: DeviceAuthorization, clientId: string, formHeaders: Record<string, string>): Promise<{token: string, userId?: string}> {
     let interval = grant.interval ?? 5
     const deadline = Date.now() + (grant.expires_in * 1000)
     while (Date.now() < deadline) {
@@ -475,11 +472,11 @@ export class Login {
       await this.sleep(interval * 1000)
       try {
         // eslint-disable-next-line no-await-in-loop
-        const {body} = await withoutHttpDebug(() => HTTP.post<{access_token?: string}>(`${this.identityHost}/oauth/token`, {
+        const {body} = await withoutHttpDebug(() => HTTP.post<{access_token?: string, user_id?: string}>(`${this.identityHost}/oauth/token`, {
           body: form({client_id: clientId, device_code: grant.device_code, grant_type: DEVICE_GRANT_TYPE}),
           headers: formHeaders,
         }))
-        if (body.access_token) return body.access_token
+        if (body.access_token) return {token: body.access_token, userId: body.user_id}
         cliDebug('device grant: token response without an access_token')
       } catch (error: any) {
         const code = error.http?.body?.error
