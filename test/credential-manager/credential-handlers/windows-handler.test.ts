@@ -14,8 +14,14 @@ function optionsOf(call: sinon.SinonSpyCall): childProcess.ExecFileSyncOptionsWi
 }
 
 function execError(status: number): Error {
-  return Object.assign(new Error('Command failed: powershell.exe -NoProfile -NonInteractive -Command <script>'), {status})
+  const error = new Error('Command failed: powershell.exe -NoProfile -NonInteractive -Command <script>') as Error & {status: number}
+  error.status = status
+  return error
 }
+
+// The number of PowerShell calls callEveryMethod makes: one per method, and
+// two for saveAuth, which removes the old credential before adding the new one.
+const CALLS_FOR_EVERY_METHOD = 6
 
 function callEveryMethod(handler: WindowsHandler, account: string, token: string): void {
   handler.getAuth(account, 'heroku-cli')
@@ -45,7 +51,7 @@ describe('WindowsHandler', function () {
       execFileStub.returns('my-secret-token')
       callEveryMethod(handler, 'test@example.com', 'mytoken')
 
-      expect(execFileStub.callCount).to.be.greaterThan(5)
+      expect(execFileStub.callCount).to.equal(CALLS_FOR_EVERY_METHOD)
       for (const call of execFileStub.getCalls()) {
         expect(call.args[0]).to.match(/\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/)
         expect(call.args[1].slice(0, 3)).to.deep.equal(['-NoProfile', '-NonInteractive', '-Command'])
@@ -93,7 +99,10 @@ describe('WindowsHandler', function () {
       execFileStub.returns('my-secret-token')
       callEveryMethod(handler, 'test@example.com', 'mytoken')
 
+      expect(execFileStub.callCount).to.equal(CALLS_FOR_EVERY_METHOD)
       const stderrByScript = execFileStub.getCalls().map(call => [scriptOf(call).includes('RetrievePassword'), optionsOf(call).stdio?.[2]])
+      // getAuth and getAuthIfAvailable pipe stderr; the other four calls ignore it.
+      expect(stderrByScript.filter(([, stderr]) => stderr === 'pipe')).to.have.length(2)
       for (const [isGet, stderr] of stderrByScript) {
         expect(stderr).to.equal(isGet ? 'pipe' : 'ignore')
       }
@@ -126,7 +135,7 @@ describe('WindowsHandler', function () {
       }
 
       const get = execFileStub.getCalls().find(call => scriptOf(call).includes('RetrievePassword'))
-      expect(scriptOf(get!)).to.contain('[Console]::Out.Write($credential.Password)')
+      expect(scriptOf(get!)).to.contain('Write-Utf8 $credential.Password')
     })
 
     it('keeps the account and token out of the script and the command line', function () {
@@ -135,6 +144,7 @@ describe('WindowsHandler', function () {
       execFileStub.returns('my-secret-token')
       callEveryMethod(handler, account, token)
 
+      expect(execFileStub.callCount).to.equal(CALLS_FOR_EVERY_METHOD)
       for (const call of execFileStub.getCalls()) {
         const commandLine = call.args[1].join(' ')
         expect(commandLine).to.not.include(account)
@@ -148,7 +158,7 @@ describe('WindowsHandler', function () {
       handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token: 'mytoken'})
 
       const add = execFileStub.getCall(1)
-      expect(scriptOf(add)).to.contain('[Console]::In.ReadToEnd()')
+      expect(scriptOf(add)).to.contain('[IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8).ReadToEnd()')
       expect(optionsOf(add).input).to.equal('mytoken')
       expect(optionsOf(add).env).to.include({
         HEROKU_CREDENTIAL_ACCOUNT: 'test@example.com', HEROKU_CREDENTIAL_SERVICE: 'heroku-cli',
@@ -206,7 +216,7 @@ describe('WindowsHandler', function () {
     })
 
     it('should return undefined only for the dedicated missing-credential exit code', function () {
-      const err = Object.assign(new Error('Command failed'), {status: 44})
+      const err = execError(44)
       execFileStub.throws(err)
 
       expect(handler.getAuthIfAvailable('missing@example.com', 'heroku-cli')).to.be.undefined
@@ -477,7 +487,7 @@ describe('WindowsHandler', function () {
 
       const call = execFileStub.getCall(0)
       expect(scriptOf(call)).to.contain('FindAllByResource($env:HEROKU_CREDENTIAL_SERVICE)')
-      expect(scriptOf(call)).to.contain('ForEach-Object { $_.UserName }')
+      expect(scriptOf(call)).to.contain('Write-Utf8 (($creds | ForEach-Object { $_.UserName }) -join [char]10)')
       expect(optionsOf(call).env).to.include({HEROKU_CREDENTIAL_SERVICE: 'heroku-cli'})
     })
 

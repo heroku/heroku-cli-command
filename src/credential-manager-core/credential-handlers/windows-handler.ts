@@ -18,11 +18,22 @@ interface RedactedDiagnostic {
 const SERVICE_VARIABLE = 'HEROKU_CREDENTIAL_SERVICE'
 const ACCOUNT_VARIABLE = 'HEROKU_CREDENTIAL_ACCOUNT'
 
+// Values pass through stdin and stdout as UTF-8 bytes, which Write-Utf8 and
+// the token reader below handle directly; [Console]::In and [Console]::Out
+// would use the console's code page instead.
+//
 // Test-MissingCredential looks for PasswordVault's missing-credential HRESULT,
 // 0x80070490 (element not found), on the error and each inner exception,
 // since PowerShell wraps errors from method calls.
 const LOAD_VAULT = `
 $ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false)
+function Write-Utf8([string] $Text) {
+  $bytes = $utf8.GetBytes($Text)
+  $stdout = [Console]::OpenStandardOutput()
+  $stdout.Write($bytes, 0, $bytes.Length)
+  $stdout.Flush()
+}
 [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
 $vault = [Windows.Security.Credentials.PasswordVault]::new()
 function Test-MissingCredential([Exception] $Exception) {
@@ -50,7 +61,7 @@ try {
 // so outside any PowerShell transcript.
 const GET_AUTH_SCRIPT = `${LOAD_VAULT}${RETRIEVE_OR_EXIT}
 $credential.RetrievePassword()
-[Console]::Out.Write($credential.Password)
+Write-Utf8 $credential.Password
 `
 
 const LIST_ACCOUNTS_SCRIPT = `${LOAD_VAULT}
@@ -63,7 +74,7 @@ try {
 
   throw
 }
-$creds | ForEach-Object { $_.UserName }
+Write-Utf8 (($creds | ForEach-Object { $_.UserName }) -join [char]10)
 `
 
 const REMOVE_AUTH_SCRIPT = `${LOAD_VAULT}${RETRIEVE_OR_EXIT}
@@ -73,7 +84,7 @@ $vault.Remove($credential)
 // Builds the credential with ::new, a method call, so the token isn't a cmdlet
 // argument for PowerShell module logging to record.
 const ADD_AUTH_SCRIPT = `${LOAD_VAULT}
-$token = [Console]::In.ReadToEnd()
+$token = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8).ReadToEnd()
 $credential = [Windows.Security.Credentials.PasswordCredential]::new($env:${SERVICE_VARIABLE}, $env:${ACCOUNT_VARIABLE}, $token)
 $vault.Add($credential)
 `

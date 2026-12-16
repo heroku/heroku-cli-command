@@ -1,3 +1,5 @@
+import type {NodeOptions} from '@sentry/node'
+
 import {expect, use} from 'chai'
 import chaiAsPromised from 'chai-as-promised'
 import {restore, stub} from 'sinon'
@@ -12,7 +14,7 @@ import {CredentialStore} from '../../../src/credential-manager-core/lib/credenti
 use(chaiAsPromised)
 
 /** Reports one error and returns the `beforeSend` passed to Sentry. */
-async function beforeSend(): Promise<(event: Record<string, unknown>) => Record<string, unknown>> {
+async function beforeSend(): Promise<NonNullable<NodeOptions['beforeSend']>> {
   delete process.env.CI
   process.env.NODE_ENV = 'development'
   delete process.env.IS_HEROKU_TEST_ENV
@@ -29,7 +31,9 @@ async function beforeSend(): Promise<(event: Record<string, unknown>) => Record<
     operation: 'getAuth',
   })
 
-  return initStub.firstCall.args[0]!.beforeSend as unknown as (event: Record<string, unknown>) => Record<string, unknown>
+  const send = initStub.firstCall.args[0]?.beforeSend
+  expect(send).to.be.a('function')
+  return send!
 }
 
 describe('cli-command-telemetry', function () {
@@ -195,14 +199,15 @@ describe('cli-command-telemetry', function () {
         const token = ['HRKU', 'AAbbCC11-dd22_EE33ffGG44hh55II66jj77KK88'].join('-')
         const scrub = await beforeSend()
 
-        const event = scrub({
+        const event = await scrub({
           exception: {
             values: [{
               type: 'Error',
               value: `Failed: postgres://u:p4ss@db.example.com/d (Authorization: Bearer ${token}), contact x@y.com`,
             }],
           },
-        }) as {exception: {values: Array<{value: string}>}}
+          type: undefined,
+        }, {}) as {exception: {values: Array<{value: string}>}}
 
         expect(event.exception.values[0].value).to.equal('Failed: postgres://[SCRUBBED]@db.example.com/d (Authorization: Bearer [SCRUBBED]), contact [SCRUBBED]')
       })
@@ -211,11 +216,12 @@ describe('cli-command-telemetry', function () {
         const scrub = await beforeSend()
         const message = 'Failed to retrieve token from macOS Keychain: security exited with code 44'
 
-        const event = scrub({
+        const event = await scrub({
           exception: {values: [{type: 'Error', value: message}]},
           message,
           tags: {credential_operation: 'getAuth', credential_store: 'macos'},
-        }) as {exception: {values: Array<{type: string; value: string}>}; message: string; tags: Record<string, string>}
+          type: undefined,
+        }, {}) as {exception: {values: Array<{type: string; value: string}>}; message: string; tags: Record<string, string>}
 
         expect(event.message).to.equal(message)
         expect(event.exception.values[0]).to.deep.equal({type: 'Error', value: message})

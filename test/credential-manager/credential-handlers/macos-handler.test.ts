@@ -9,7 +9,9 @@ function hex(value: string): string {
 }
 
 function execError(status: number): Error {
-  return Object.assign(new Error('Command failed: security find-generic-password -a test@example.com -s heroku-cli'), {status})
+  const error = new Error('Command failed: security find-generic-password -a test@example.com -s heroku-cli') as Error & {status: number}
+  error.status = status
+  return error
 }
 
 describe('MacOSHandler', function () {

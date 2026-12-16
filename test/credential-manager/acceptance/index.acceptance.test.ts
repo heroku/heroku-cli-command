@@ -272,6 +272,22 @@ describe('credential-manager acceptance', function () {
       expect(() => handler.removeAuth(ACCOUNT, SERVICE)).to.not.throw()
       expect(handler.listAccounts(SERVICE)).to.deep.equal([])
     })
+
+    // PowerShell reads the token from stdin and writes values to stdout as
+    // UTF-8, whatever the console's code page.
+    it('saves, reads and lists non-ASCII values on Windows', function () {
+      if (process.platform !== 'win32') this.skip()
+
+      const account = 'josé-ü-日本@example.com'
+      const token = 'tök€n-日本'
+      try {
+        handler.saveAuth({account, service: SERVICE, token})
+        expect(handler.getAuth(account, SERVICE)).to.equal(token)
+        expect(handler.listAccounts(SERVICE)).to.deep.equal([account])
+      } finally {
+        handler.removeAuth(account, SERVICE)
+      }
+    })
   })
 
   describe('Linux native credential store + netrc fallback', function () {

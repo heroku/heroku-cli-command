@@ -28,6 +28,17 @@ function quoteForSecurityInteractive(value: string): string {
   return `"${value.replaceAll('\\', '\\\\').replaceAll('"', String.raw`\"`)}"`
 }
 
+type KeychainAttribute = 'acct' | 'svce'
+
+function keychainAttributePattern(name: KeychainAttribute): RegExp {
+  return new RegExp(String.raw`^[ \t]*"${name}"<blob>=(?:0x([\dA-Fa-f]+)(?:[ \t]+".*")?[ \t]*|"(.*)")$`, 'm')
+}
+
+const KEYCHAIN_ATTRIBUTE_PATTERNS: Record<KeychainAttribute, RegExp> = {
+  acct: keychainAttributePattern('acct'),
+  svce: keychainAttributePattern('svce'),
+}
+
 /**
  * Reads an attribute from one `security dump-keychain` entry. Printable ASCII
  * values are printed quoted (`"acct"<blob>="user@example.com"`). Values with a
@@ -35,8 +46,8 @@ function quoteForSecurityInteractive(value: string): string {
  * rendition unless every byte is non-ASCII
  * (`"acct"<blob>=0x6A6F73C3A9...  "jos\303\251..."`, `"acct"<blob>=0xC3A9 `).
  */
-function readKeychainAttribute(entry: string, name: string): string | undefined {
-  const match = entry.match(new RegExp(String.raw`^[ \t]*"${name}"<blob>=(?:0x([\dA-Fa-f]+)(?:[ \t]+".*")?[ \t]*|"(.*)")$`, 'm'))
+function readKeychainAttribute(entry: string, name: KeychainAttribute): string | undefined {
+  const match = entry.match(KEYCHAIN_ATTRIBUTE_PATTERNS[name])
   if (!match) return undefined
   return match[1] === undefined ? match[2] : Buffer.from(match[1], 'hex').toString('utf8')
 }
