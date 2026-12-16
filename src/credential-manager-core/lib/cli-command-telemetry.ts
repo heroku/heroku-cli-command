@@ -1,6 +1,7 @@
 import type {ErrorEvent} from '@sentry/node'
 
 import {
+  CREDENTIAL_PATTERNS,
   GDPR_FIELDS,
   HEROKU_FIELDS,
   PCI_FIELDS,
@@ -17,9 +18,11 @@ import type {CredentialStore} from './credential-storage-selector.js'
 const DSN
   = 'https://4eb3812769d649a09ae76ef3fcd03dbb@o4508609692368896.ingest.us.sentry.io/4511095245832192'
 
+// Credential patterns run before the PII patterns, so a URL's username and
+// password are replaced together before the email pattern can match part of them.
 const scrubber = new Scrubber({
   fields: [...HEROKU_FIELDS, ...GDPR_FIELDS, ...PCI_FIELDS],
-  patterns: [...PII_PATTERNS],
+  patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS],
 })
 
 /** Indirection so tests can `sinon.stub` without stubbing the ESM `@sentry/node` namespace. */

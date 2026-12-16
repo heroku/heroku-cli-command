@@ -11,6 +11,27 @@ import {CredentialStore} from '../../../src/credential-manager-core/lib/credenti
 
 use(chaiAsPromised)
 
+/** Reports one error and returns the `beforeSend` passed to Sentry. */
+async function beforeSend(): Promise<(event: Record<string, unknown>) => Record<string, unknown>> {
+  delete process.env.CI
+  process.env.NODE_ENV = 'development'
+  delete process.env.IS_HEROKU_TEST_ENV
+  delete process.env.DISABLE_TELEMETRY
+  delete process.env.DO_NOT_TRACK
+
+  stub(credentialSentrySdk, 'getClient').returns()
+  const initStub = stub(credentialSentrySdk, 'init')
+  stub(credentialSentrySdk, 'captureException')
+  stub(credentialSentrySdk, 'flush').resolves(true)
+
+  await reportCredentialStoreError(new Error('x'), {
+    credentialStore: CredentialStore.MacOSKeychain,
+    operation: 'getAuth',
+  })
+
+  return initStub.firstCall.args[0]!.beforeSend as unknown as (event: Record<string, unknown>) => Record<string, unknown>
+}
+
 describe('cli-command-telemetry', function () {
   afterEach(function () {
     restore()
@@ -167,6 +188,39 @@ describe('cli-command-telemetry', function () {
       })
 
       expect(initStub.firstCall.args[0]).to.include({defaultIntegrations: false})
+    })
+
+    describe('scrubbing', function () {
+      it('removes credentials and personal data from error text', async function () {
+        const token = ['HRKU', 'AAbbCC11-dd22_EE33ffGG44hh55II66jj77KK88'].join('-')
+        const scrub = await beforeSend()
+
+        const event = scrub({
+          exception: {
+            values: [{
+              type: 'Error',
+              value: `Failed: postgres://u:p4ss@db.example.com/d (Authorization: Bearer ${token}), contact x@y.com`,
+            }],
+          },
+        }) as {exception: {values: Array<{value: string}>}}
+
+        expect(event.exception.values[0].value).to.equal('Failed: postgres://[SCRUBBED]@db.example.com/d (Authorization: Bearer [SCRUBBED]), contact [SCRUBBED]')
+      })
+
+      it('leaves ordinary error text, the error type and tags alone', async function () {
+        const scrub = await beforeSend()
+        const message = 'Failed to retrieve token from macOS Keychain: security exited with code 44'
+
+        const event = scrub({
+          exception: {values: [{type: 'Error', value: message}]},
+          message,
+          tags: {credential_operation: 'getAuth', credential_store: 'macos'},
+        }) as {exception: {values: Array<{type: string; value: string}>}; message: string; tags: Record<string, string>}
+
+        expect(event.message).to.equal(message)
+        expect(event.exception.values[0]).to.deep.equal({type: 'Error', value: message})
+        expect(event.tags).to.deep.equal({credential_operation: 'getAuth', credential_store: 'macos'})
+      })
     })
 
     it('calls close on Sentry client after flush', async function () {
