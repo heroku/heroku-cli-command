@@ -47,6 +47,7 @@ describe('api_client', () => {
     process.env = env
     api.done()
     restoreCredentialManagerStub()
+    sinon.restore()
   })
 
   describe('getAuthEntry', () => {
@@ -199,6 +200,54 @@ describe('api_client', () => {
         expect(body).to.deep.equal({ok: true})
         expect((cmd.heroku.login as sinon.SinonStub).calledOnce).to.be.true;
         (cmd.heroku.login as sinon.SinonStub).restore()
+      })
+
+    test
+      .it('pauses an active action while awaiting login after a 401', async ctx => {
+        stubCredentialManager('stale-token')
+        api.get('/account').reply(401)
+        api.get('/account').reply(200, {ok: true})
+
+        const cmd = new Command([], ctx.config)
+        cmd.config = ctx.config
+        const loginStub = sinon.stub(cmd.heroku, 'login').callsFake(async () => {
+          cmd.heroku.setAuthEntry({account: 'test@example.com', token: 'fresh-token'})
+        })
+        const pauseStub = sinon.stub(ux.action, 'pauseAsync').callsFake(async fn => fn())
+
+        const {body} = await cmd.heroku.get('/account')
+        expect(body).to.deep.equal({ok: true})
+        expect(pauseStub.calledOnce).to.be.true
+        expect(loginStub.calledOnce).to.be.true
+      })
+
+    test
+      .it('resumes the action before propagating a login error from a 401 retry', async ctx => {
+        stubCredentialManager('stale-token')
+        api.get('/account').reply(401)
+
+        const cmd = new Command([], ctx.config)
+        cmd.config = ctx.config
+        const loginError = new Error('login cancelled by user')
+        const loginStub = sinon.stub(cmd.heroku, 'login').rejects(loginError)
+        let pauseCallbackCompleted = false
+        const pauseStub = sinon.stub(ux.action, 'pauseAsync').callsFake(async fn => {
+          const result = await fn()
+          pauseCallbackCompleted = true
+          return result
+        })
+
+        let caught: unknown
+        try {
+          await cmd.heroku.get('/account')
+        } catch (error) {
+          caught = error
+        }
+
+        expect(caught).to.equal(loginError)
+        expect(pauseCallbackCompleted).to.be.true
+        expect(pauseStub.calledOnce).to.be.true
+        expect(loginStub.calledOnce).to.be.true
       })
   })
 

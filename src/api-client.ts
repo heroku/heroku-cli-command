@@ -231,8 +231,18 @@ export class APIClient {
                 throw new Error('The token provided to HEROKU_API_KEY is invalid. Please double-check that you have the correct token, or run `heroku login` without HEROKU_API_KEY set.')
               }
 
-              if (!self.authPromise) self.authPromise = self.login()
-              await self.authPromise
+              // Pause the active spinner (if any) before starting login
+              const authResult = await ux.action.pauseAsync(async () => {
+                try {
+                  if (!self.authPromise) self.authPromise = self.login()
+                  await self.authPromise
+                  return {}
+                } catch (error) {
+                  return {error}
+                }
+              })
+              if ('error' in authResult) throw authResult.error
+
               const retryAuth = await self.getAuth()
               opts.headers.authorization = `Bearer ${retryAuth}`
               return this.request<T>(url, opts, retries)
