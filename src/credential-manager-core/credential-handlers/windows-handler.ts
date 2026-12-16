@@ -87,10 +87,13 @@ interface PowerShellValues {
 class InvalidCredentialValueError extends Error {}
 
 /**
- * Windows PowerShell's path under SystemRoot.
+ * Windows PowerShell's path under SystemRoot. A SystemRoot that isn't an
+ * absolute path would resolve against the current directory, so it's ignored.
  */
 function powerShellPath(): string {
-  return path.win32.join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const {SystemRoot: systemRoot} = process.env
+  const root = systemRoot && path.win32.isAbsolute(systemRoot) ? systemRoot : String.raw`C:\Windows`
+  return path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 }
 
 /**

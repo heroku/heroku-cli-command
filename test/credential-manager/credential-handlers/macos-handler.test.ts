@@ -167,6 +167,8 @@ attributes:
     })
 
     it('reads account and service names that the keychain prints as hex', function () {
+      // As dump-keychain prints them: a quote alone stays plain, a backslash or non-ASCII
+      // byte switches to hex and an escaped string, and only non-ASCII bytes is hex alone.
       const account = String.raw`jos\"é@example.com`
       const service = 'heroku "cli"'
       execSyncStub.returns(`
@@ -174,18 +176,32 @@ keychain: "/Users/test/Library/Keychains/login.keychain-db"
 version: 512
 class: "genp"
 attributes:
-    "acct"<blob>=${hex(account)}  "jos\\134\\"\\303\\251@example.com"
-    "svce"<blob>=${hex(service)}  "heroku "cli""
+    "acct"<blob>=${hex(account)}  "jos\\134"\\303\\251@example.com"
+    "svce"<blob>="heroku "cli""
+keychain: "/Users/test/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    "acct"<blob>=${hex('é')}${' '}
+    "svce"<blob>="heroku "cli""
 keychain: "/Users/test/Library/Keychains/login.keychain-db"
 version: 512
 class: "genp"
 attributes:
     "acct"<blob>="other@example.com"
     "svce"<blob>="heroku"
+keychain: "/Users/test/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    "acct"<blob>="plain@example.com"
+    "svce"<blob>=${hex('ü')}${' '}
+    "type"<uint32>=<NULL>
 `)
 
-      expect(handler.listAccounts(service)).to.deep.equal([account])
+      expect(handler.listAccounts(service)).to.deep.equal([account, 'é'])
       expect(handler.listAccounts('heroku')).to.deep.equal(['other@example.com'])
+      expect(handler.listAccounts('ü')).to.deep.equal(['plain@example.com'])
     })
 
     it('should return an empty array when no credentials are found', function () {
@@ -268,6 +284,28 @@ attributes:
         expect(execSyncStub.called).to.equal(false)
       })
     }
+
+    it('refuses an empty token', function () {
+      expect(() => handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token: ''}))
+        .to.throw('Failed to store token in macOS Keychain: Token must not be empty')
+      expect(execSyncStub.called).to.equal(false)
+    })
+
+    it('refuses values too long for one security -i line', function () {
+      for (const auth of [
+        {account: 'test@example.com', service: 'heroku-cli', token: 'x'.repeat(1970)},
+        {account: 'é'.repeat(2000), service: 'heroku-cli', token: 'mytoken'},
+      ]) {
+        expect(() => handler.saveAuth(auth))
+          .to.throw('Failed to store token in macOS Keychain: Account, service and token are too long to store')
+      }
+
+      expect(execSyncStub.called).to.equal(false)
+
+      execSyncStub.returns('')
+      handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token: 'x'.repeat(1900)})
+      expect(execSyncStub.calledOnce).to.equal(true)
+    })
 
     it('should throw an error when add command fails', function () {
       execSyncStub.throws(new Error('Permission denied'))

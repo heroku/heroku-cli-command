@@ -4,6 +4,9 @@ import {KeychainAuthEntry} from '../lib/types.js'
 
 const MISSING_ITEM_EXIT_CODE = 44
 
+// `security -i` reads at most 4095 bytes per line and runs the rest as another command.
+const MAX_SECURITY_INTERACTIVE_LINE_BYTES = 4000
+
 /**
  * Runs `security` without a shell. The account and service are separate
  * arguments, so nothing in them is parsed as shell syntax.
@@ -26,13 +29,14 @@ function quoteForSecurityInteractive(value: string): string {
 }
 
 /**
- * Reads an attribute from one `security dump-keychain` entry. Simple values
- * are printed quoted (`"acct"<blob>="user@example.com"`); values with quotes,
- * backslashes or non-ASCII characters are printed as hex followed by an
- * escaped rendition (`"acct"<blob>=0x6A6F73C3A9...  "jos\303\251..."`).
+ * Reads an attribute from one `security dump-keychain` entry. Printable ASCII
+ * values are printed quoted (`"acct"<blob>="user@example.com"`). Values with a
+ * backslash or a non-ASCII character are printed as hex, followed by an escaped
+ * rendition unless every byte is non-ASCII
+ * (`"acct"<blob>=0x6A6F73C3A9...  "jos\303\251..."`, `"acct"<blob>=0xC3A9 `).
  */
 function readKeychainAttribute(entry: string, name: string): string | undefined {
-  const match = entry.match(new RegExp(String.raw`^\s*"${name}"<blob>=(?:0x([\dA-Fa-f]+)\s+".*"|"(.*)")$`, 'm'))
+  const match = entry.match(new RegExp(String.raw`^[ \t]*"${name}"<blob>=(?:0x([\dA-Fa-f]+)(?:[ \t]+".*")?[ \t]*|"(.*)")$`, 'm'))
   if (!match) return undefined
   return match[1] === undefined ? match[2] : Buffer.from(match[1], 'hex').toString('utf8')
 }
@@ -175,6 +179,10 @@ export class MacOSHandler {
    */
   public saveAuth(auth: KeychainAuthEntry): void {
     try {
+      if (!auth.token) {
+        throw new Error('Token must not be empty')
+      }
+
       const command = [
         'add-generic-password',
         '-U',
@@ -184,8 +192,12 @@ export class MacOSHandler {
         quoteForSecurityInteractive(auth.service),
         '-X',
         Buffer.from(auth.token, 'utf8').toString('hex'),
-      ].join(' ')
-      runSecurity(['-i'], `${command}\n`)
+      ].join(' ') + '\n'
+      if (Buffer.byteLength(command, 'utf8') > MAX_SECURITY_INTERACTIVE_LINE_BYTES) {
+        throw new Error('Account, service and token are too long to store')
+      }
+
+      runSecurity(['-i'], command)
     } catch (error) {
       throw new Error(`Failed to store token in macOS Keychain: ${describeFailure(error)}`)
     }

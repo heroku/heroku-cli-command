@@ -72,6 +72,23 @@ describe('WindowsHandler', function () {
       expect(execFileStub.getCall(0).args[0]).to.equal(String.raw`D:\Win\System32\WindowsPowerShell\v1.0\powershell.exe`)
     })
 
+    for (const [label, systemRoot] of [['unset', undefined], ['empty', ''], ['relative', 'Windows']] as const) {
+      it(`runs Windows PowerShell from C:\\Windows when SystemRoot is ${label}`, function () {
+        const original = process.env.SystemRoot
+        if (systemRoot === undefined) delete process.env.SystemRoot
+        else process.env.SystemRoot = systemRoot
+        try {
+          execFileStub.returns('my-secret-token')
+          handler.getAuth('test@example.com', 'heroku-cli')
+        } finally {
+          if (original === undefined) delete process.env.SystemRoot
+          else process.env.SystemRoot = original
+        }
+
+        expect(execFileStub.getCall(0).args[0]).to.equal(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`)
+      })
+    }
+
     it('reads stderr only where getAuth needs it for diagnostics', function () {
       execFileStub.returns('my-secret-token')
       callEveryMethod(handler, 'test@example.com', 'mytoken')
