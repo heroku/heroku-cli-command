@@ -147,28 +147,30 @@ describe('credential-manager', function () {
   })
 
   describe('getAuth', function () {
+    // macOS runs a shell command; Windows runs a fixed PowerShell script, passed after -Command.
     const missingCredentialPlatforms = [
-      {command: 'security find-generic-password', name: 'macOS', platform: 'darwin'},
-      {command: 'PasswordVault', name: 'Windows', platform: 'win32'},
+      {
+        command: 'find-generic-password', commandOf: (args: unknown[]) => (args[1] as string[])[0], method: 'execFileSync', name: 'macOS', platform: 'darwin',
+      },
+      {
+        command: 'PasswordVault', commandOf: (args: unknown[]) => (args[1] as string[])[3], method: 'execFileSync', name: 'Windows', platform: 'win32',
+      },
     ] as const
 
-    for (const {command, name, platform} of missingCredentialPlatforms) {
+    for (const {command, commandOf, method, name, platform} of missingCredentialPlatforms) {
       it(`should fall back to netrc without telemetry when ${name} handler reports a missing credential`, async function () {
         Object.defineProperty(process, 'platform', {configurable: true, value: platform})
 
         const missingCredentialError = Object.assign(new Error('Credential not found'), {status: 44})
-        const execSyncStub = sinon.stub(childProcess, 'execSync').throws(missingCredentialError)
+        const execStub = sinon.stub(childProcess, method).throws(missingCredentialError)
         const netrcStub = sinon.stub(NetrcHandler.prototype, 'getAuth')
           .resolves({login: 'user@example.com', password: 'netrc-token'})
         const {captureExceptionStub, client, flushStub, getClientStub, initStub} = stubCredentialTelemetry()
 
         const auth = await credentialManager.getAuth('user@example.com', 'api.heroku.com')
 
-        expect(execSyncStub.calledOnce).to.be.true
-        expect(execSyncStub.firstCall.args[0]).to.contain(command)
-        if (platform === 'win32') {
-          expect(execSyncStub.firstCall.args[1]).to.have.property('shell', 'powershell')
-        }
+        expect(execStub.calledOnce).to.be.true
+        expect(commandOf(execStub.firstCall.args)).to.contain(command)
 
         expect(netrcStub.calledOnceWith('api.heroku.com')).to.be.true
         expect(initStub.notCalled).to.be.true

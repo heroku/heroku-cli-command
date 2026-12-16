@@ -1,6 +1,7 @@
 import type {ErrorEvent} from '@sentry/node'
 
 import {
+  CREDENTIAL_PATTERNS,
   GDPR_FIELDS,
   HEROKU_FIELDS,
   PCI_FIELDS,
@@ -17,9 +18,11 @@ import type {CredentialStore} from './credential-storage-selector.js'
 const DSN
   = 'https://4eb3812769d649a09ae76ef3fcd03dbb@o4508609692368896.ingest.us.sentry.io/4511095245832192'
 
+// Credential patterns run before the PII patterns, so a URL's username and
+// password are replaced together before the email pattern can match part of them.
 const scrubber = new Scrubber({
   fields: [...HEROKU_FIELDS, ...GDPR_FIELDS, ...PCI_FIELDS],
-  patterns: [...PII_PATTERNS],
+  patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS],
 })
 
 /** Indirection so tests can `sinon.stub` without stubbing the ESM `@sentry/node` namespace. */
@@ -45,6 +48,13 @@ function readPackageVersion(): string {
   return releaseCache
 }
 
+const OPT_OUT_VALUES = new Set(['1', 'true', 'yes'])
+
+/** Whether an opt-out variable is set to turn telemetry off, as the Heroku CLI reads it. */
+function isOptOut(value: string | undefined): boolean {
+  return value !== undefined && OPT_OUT_VALUES.has(value.trim().toLowerCase())
+}
+
 export function shouldReportCredentialErrorsToSentry(): boolean {
   if (process.env.CI === 'true') {
     return false
@@ -58,7 +68,7 @@ export function shouldReportCredentialErrorsToSentry(): boolean {
     return false
   }
 
-  if (process.env.DISABLE_TELEMETRY === 'true') {
+  if (isOptOut(process.env.DISABLE_TELEMETRY) || isOptOut(process.env.DO_NOT_TRACK)) {
     return false
   }
 
@@ -82,8 +92,13 @@ function ensureCredentialSentryInitialized(): void {
         = scrubber.scrub(event as unknown as Record<string, unknown>).data
       return scrubbed as unknown as ErrorEvent
     },
+    // Reports only the credential errors captured here, with no process-wide
+    // error handlers or breadcrumbs.
+    defaultIntegrations: false,
     dsn: DSN,
     environment: isDev ? 'development' : 'production',
+    // The machine's hostname often contains the user's name.
+    includeServerName: false,
     release: `@heroku-cli/command@${readPackageVersion()}`,
     skipOpenTelemetrySetup: true,
   })

@@ -1,5 +1,5 @@
-import {Scrubber} from '@heroku/js-blanket'
 import childProcess from 'node:child_process'
+import path from 'node:path'
 
 import {KeychainAuthEntry} from '../lib/types.js'
 
@@ -7,10 +7,167 @@ const MISSING_CREDENTIAL_EXIT_CODE = 44
 const DIAGNOSTIC_REDACTION = '[SCRUBBED]'
 const MIN_REDACTABLE_IDENTIFIER_LENGTH = 4
 const GET_AUTH_ERROR_PREFIX = 'Failed to retrieve credential'
+const POWERSHELL_TIMEOUT_MS = 30_000
+const NUL_VALUE_MESSAGE = 'Credential values must not contain NUL characters'
 
 interface RedactedDiagnostic {
   ambiguous: boolean
   message: string
+}
+
+const SERVICE_VARIABLE = 'HEROKU_CREDENTIAL_SERVICE'
+const ACCOUNT_VARIABLE = 'HEROKU_CREDENTIAL_ACCOUNT'
+
+// Values pass through stdin and stdout as UTF-8 bytes, which Write-Utf8 and
+// the token reader below handle directly; [Console]::In and [Console]::Out
+// would use the console's code page instead.
+//
+// Test-MissingCredential looks for PasswordVault's missing-credential HRESULT,
+// 0x80070490 (element not found), on the error and each inner exception,
+// since PowerShell wraps errors from method calls.
+const LOAD_VAULT = `
+$ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false)
+function Write-Utf8([string] $Text) {
+  $bytes = $utf8.GetBytes($Text)
+  $stdout = [Console]::OpenStandardOutput()
+  $stdout.Write($bytes, 0, $bytes.Length)
+  $stdout.Flush()
+}
+[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
+$vault = [Windows.Security.Credentials.PasswordVault]::new()
+function Test-MissingCredential([Exception] $Exception) {
+  while ($null -ne $Exception) {
+    if ($Exception.HResult -eq -2147023728) { return $true }
+    $Exception = $Exception.InnerException
+  }
+  return $false
+}
+`
+
+const RETRIEVE_OR_EXIT = `
+try {
+  $credential = $vault.Retrieve($env:${SERVICE_VARIABLE}, $env:${ACCOUNT_VARIABLE})
+} catch {
+  if (Test-MissingCredential $_.Exception) {
+    exit ${MISSING_CREDENTIAL_EXIT_CODE}
+  }
+
+  throw
+}
+`
+
+// Writes the password straight to stdout, outside the PowerShell pipeline and
+// so outside any PowerShell transcript.
+const GET_AUTH_SCRIPT = `${LOAD_VAULT}${RETRIEVE_OR_EXIT}
+$credential.RetrievePassword()
+Write-Utf8 $credential.Password
+`
+
+const LIST_ACCOUNTS_SCRIPT = `${LOAD_VAULT}
+try {
+  $creds = $vault.FindAllByResource($env:${SERVICE_VARIABLE})
+} catch {
+  if (Test-MissingCredential $_.Exception) {
+    exit 0
+  }
+
+  throw
+}
+Write-Utf8 (($creds | ForEach-Object { $_.UserName }) -join [char]10)
+`
+
+const REMOVE_AUTH_SCRIPT = `${LOAD_VAULT}${RETRIEVE_OR_EXIT}
+$vault.Remove($credential)
+`
+
+// Builds the credential with ::new, a method call, so the token isn't a cmdlet
+// argument for PowerShell module logging to record.
+const ADD_AUTH_SCRIPT = `${LOAD_VAULT}
+$token = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8).ReadToEnd()
+$credential = [Windows.Security.Credentials.PasswordCredential]::new($env:${SERVICE_VARIABLE}, $env:${ACCOUNT_VARIABLE}, $token)
+$vault.Add($credential)
+`
+
+interface PowerShellValues {
+  account?: string
+  service: string
+  token?: string
+}
+
+class InvalidCredentialValueError extends Error {}
+
+/**
+ * Windows PowerShell's path under SystemRoot. A SystemRoot that isn't an
+ * absolute path would resolve against the current directory, so it's ignored.
+ */
+function powerShellPath(): string {
+  const {SystemRoot: systemRoot} = process.env
+  const root = systemRoot && path.win32.isAbsolute(systemRoot) ? systemRoot : String.raw`C:\Windows`
+  return path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+}
+
+/**
+ * Rejects a NUL in any value with a fixed message that leaves the value out.
+ */
+function rejectNulValues(values: PowerShellValues): void {
+  if ([values.account, values.service, values.token].some(value => value?.includes('\0'))) {
+    throw new InvalidCredentialValueError(NUL_VALUE_MESSAGE)
+  }
+}
+
+/**
+ * Runs one of the fixed PowerShell scripts above, without a shell. The service
+ * and account reach the script as environment variables and the token on
+ * stdin, so PowerShell never parses them as code and none of them appears in
+ * the command line. PowerShell runs hidden, since the Heroku CLI also reads the
+ * token from detached telemetry workers, which have no console, and is stopped
+ * after 30 seconds.
+ */
+function runPowerShell(script: string, values: PowerShellValues, stderr: 'ignore' | 'pipe'): string {
+  rejectNulValues(values)
+
+  return childProcess.execFileSync(powerShellPath(), ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      [SERVICE_VARIABLE]: values.service,
+      ...(values.account !== undefined && {[ACCOUNT_VARIABLE]: values.account}),
+    },
+    input: values.token ?? '',
+    stdio: ['pipe', 'pipe', stderr],
+    timeout: POWERSHELL_TIMEOUT_MS,
+    windowsHide: true,
+  })
+}
+
+/**
+ * Describes a failed PowerShell call by its exit code, signal or error code,
+ * leaving out the command line.
+ */
+function describeFailure(error: unknown): string {
+  if (error instanceof InvalidCredentialValueError) {
+    return error.message
+  }
+
+  const {code, signal, status} = error as NodeJS.ErrnoException & {signal?: null | string; status?: null | number}
+  if (code === 'ETIMEDOUT') {
+    return `PowerShell did not finish within ${POWERSHELL_TIMEOUT_MS / 1000} seconds`
+  }
+
+  if (typeof status === 'number') {
+    return `PowerShell exited with code ${status}`
+  }
+
+  if (signal) {
+    return `PowerShell was stopped by ${signal}`
+  }
+
+  return code ? `PowerShell could not be started (${code})` : 'PowerShell could not be run'
+}
+
+function isMissingCredential(error: unknown): boolean {
+  return (error as {status?: number}).status === MISSING_CREDENTIAL_EXIT_CODE
 }
 
 /**
@@ -18,13 +175,6 @@ interface RedactedDiagnostic {
  * Uses PowerShell commands to interact with the Windows.Security.Credentials.PasswordVault API.
  */
 export class WindowsHandler {
-  private readonly scrubber = new Scrubber({
-    patterns: [
-      /Retrieve\("([^"]+)",\s*"([^"]+)"\)/g, // Scrub account in Retrieve("service", "account")
-      /PasswordCredential\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\)/g, // Scrub account and token in PasswordCredential
-    ],
-  })
-
   /**
    * Retrieves the authentication token from Windows Credential Manager.
    * @param account - The account login to use (e.g. 'test@example.com')
@@ -50,23 +200,7 @@ export class WindowsHandler {
    */
   public getAuthIfAvailable(account: string, service: string): string | undefined {
     try {
-      const psCommand = `
-      $ErrorActionPreference = 'Stop'
-      [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-      $vault = New-Object Windows.Security.Credentials.PasswordVault
-      try {
-        $credential = $vault.Retrieve("${service}", "${account}")
-      } catch {
-        if ($_.Exception.HResult -eq -2147023728) {
-          exit ${MISSING_CREDENTIAL_EXIT_CODE}
-        }
-
-        throw
-      }
-      $credential.Password
-    `
-
-      const output = childProcess.execSync(psCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'pipe']})
+      const output = runPowerShell(GET_AUTH_SCRIPT, {account, service}, 'pipe')
       const token = output.trim()
 
       if (!token) {
@@ -75,11 +209,11 @@ export class WindowsHandler {
 
       return token
     } catch (error) {
-      const execError = error as Error & {status?: number; stderr?: Buffer | string}
-      if (execError.status === MISSING_CREDENTIAL_EXIT_CODE) {
+      if (isMissingCredential(error)) {
         return undefined
       }
 
+      const execError = error as Error & {stderr?: Buffer | string}
       const message = [execError.message, execError.stderr?.toString()].filter(Boolean).join('\n')
       const identifiers = [account, service].filter(Boolean)
       const redacted = this.redactDiagnostic(message, identifiers)
@@ -98,20 +232,7 @@ export class WindowsHandler {
    */
   public listAccounts(service: string): string[] {
     try {
-      const psCommand = `
-      $ErrorActionPreference = 'Stop'
-      [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-      $vault = New-Object Windows.Security.Credentials.PasswordVault
-      try {
-        $creds = $vault.FindAllByResource("${service}")
-        $creds | ForEach-Object { $_.UserName }
-      } catch {
-        # No credentials found for this resource
-        exit 0
-      }
-    `
-
-      const output = childProcess.execSync(psCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'ignore']})
+      const output = runPowerShell(LIST_ACCOUNTS_SCRIPT, {service}, 'ignore')
 
       // Expected output format:
       // user1@example.com
@@ -125,8 +246,7 @@ export class WindowsHandler {
 
       return accounts
     } catch (error) {
-      const {message} = error as Error
-      throw new Error(`Failed to list accounts in Windows Credential Manager: ${this.scrubError(message)}`)
+      throw new Error(`Failed to list accounts in Windows Credential Manager: ${describeFailure(error)}`)
     }
   }
 
@@ -139,21 +259,14 @@ export class WindowsHandler {
    */
   public removeAuth(account: string, service: string): void {
     try {
-      const psCommand = `
-      $ErrorActionPreference = 'Stop'
-      [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-      $vault = New-Object Windows.Security.Credentials.PasswordVault
-      $credential = $vault.Retrieve("${service}", "${account}")
-      $vault.Remove($credential)
-    `
-      childProcess.execSync(psCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'ignore']})
+      runPowerShell(REMOVE_AUTH_SCRIPT, {account, service}, 'ignore')
     } catch (error) {
-      const {message} = error as Error
-      if (this.isMissingVaultCredential(message)) {
+      // The script exits with this code when there's nothing to remove (e.g. netrc-only login)
+      if (isMissingCredential(error)) {
         return
       }
 
-      throw new Error(`Failed to remove token from Windows Credential Manager: ${this.scrubError(message)}`)
+      throw new Error(`Failed to remove token from Windows Credential Manager: ${describeFailure(error)}`)
     }
   }
 
@@ -166,30 +279,18 @@ export class WindowsHandler {
    */
   public saveAuth(auth: KeychainAuthEntry): void {
     try {
+      // Checked before the old credential is removed.
+      rejectNulValues(auth)
       try {
-        const removeCommand = `
-        $ErrorActionPreference = 'Stop'
-        [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-        $vault = New-Object Windows.Security.Credentials.PasswordVault
-        $credential = $vault.Retrieve("${auth.service}", "${auth.account}")
-        $vault.Remove($credential)
-      `
-        childProcess.execSync(removeCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'ignore']})
-      } catch {
-        // noop - item does not exist
+        runPowerShell(REMOVE_AUTH_SCRIPT, {account: auth.account, service: auth.service}, 'ignore')
+      } catch (error) {
+        // Nothing to replace; any other failure stops the save.
+        if (!isMissingCredential(error)) throw error
       }
 
-      const addCommand = `
-      $ErrorActionPreference = 'Stop'
-      [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-      $vault = New-Object Windows.Security.Credentials.PasswordVault
-      $credential = New-Object Windows.Security.Credentials.PasswordCredential("${auth.service}", "${auth.account}", "${auth.token}")
-      $vault.Add($credential)
-    `
-      childProcess.execSync(addCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'ignore']})
+      runPowerShell(ADD_AUTH_SCRIPT, {account: auth.account, service: auth.service, token: auth.token}, 'ignore')
     } catch (error) {
-      const {message} = error as Error
-      throw new Error(`Failed to store token in Windows Credential Manager: ${this.scrubError(message)}`)
+      throw new Error(`Failed to store token in Windows Credential Manager: ${describeFailure(error)}`)
     }
   }
 
@@ -264,16 +365,6 @@ export class WindowsHandler {
   }
 
   /**
-   * PasswordVault.Retrieve throws when the credential is absent (e.g. netrc-only login).
-   */
-  private isMissingVaultCredential(message: string): boolean {
-    const lower = message.toLowerCase()
-    return lower.includes('element not found')
-      || lower.includes('specified credential could not be found')
-      || lower.includes('0x80070490')
-  }
-
-  /**
    * Removes runtime identifiers from command diagnostics without reprocessing replacement text.
    * If an identifier is too short to redact without damaging ordinary diagnostics, omit the
    * diagnostics rather than risk leaking it.
@@ -306,16 +397,5 @@ export class WindowsHandler {
     })
 
     return {ambiguous: ambiguousMatch, message: redactedMessage}
-  }
-
-  /**
-   * Scrubs account names and passwords/tokens from error messages.
-   *
-   * @param message - The error message to scrub
-   * @returns The scrubbed error message with sensitive data replaced by "[SCRUBBED]"
-   */
-  private scrubError(message: string): string {
-    const result = this.scrubber.scrub({message})
-    return result.data.message
   }
 }

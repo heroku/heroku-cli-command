@@ -2,7 +2,8 @@ import {expect, use} from 'chai'
 import chaiAsPromised from 'chai-as-promised'
 
 import {
-  CredentialStore, getAuth, getStorageConfig, LinuxHandler, listKeychainAccounts, Netrc, removeAuth, saveAuth,
+  CredentialStore, getAuth, getStorageConfig, LinuxHandler, listKeychainAccounts, MacOSHandler, Netrc, removeAuth, saveAuth,
+  WindowsHandler,
 } from '../../../src/credential-manager-core/index.js'
 import {
   cleanupCredentialStore,
@@ -222,11 +223,70 @@ describe('credential-manager acceptance', function () {
       } finally {
         fakeSetup?.cleanup()
       }
+
+      // The fake, not the real store, handled the save.
+      expect(await listKeychainAccounts(CREDENTIAL.service)).to.not.include(CREDENTIAL.account)
     })
 
     it('errors when credentials are missing from credential store and netrc', async function () {
       await expect(getAuth(CREDENTIAL.account, CREDENTIAL.hosts[0], CREDENTIAL.service))
         .to.be.rejectedWith(/No auth found|No credentials found/)
+    })
+  })
+
+  describe('native credential handler with unusual values', function () {
+    // Values with characters that PowerShell, cmd.exe, a POSIX shell and
+    // `security -i` treat specially.
+    const SERVICE = 'heroku-cli-acceptance-test-unusual'
+    const ACCOUNT = 'a$b"c\'d\\e `f$(echo x)@example.com'
+    const TOKEN = 'tok$"en\'\\ `x$(echo y)'
+    const NEW_TOKEN = 'new"$tok\\'
+    let handler: MacOSHandler | WindowsHandler
+
+    before(function () {
+      if (process.platform === 'darwin') handler = new MacOSHandler()
+      else if (process.platform === 'win32') handler = new WindowsHandler()
+      else this.skip()
+    })
+
+    afterEach(function () {
+      handler.removeAuth(ACCOUNT, SERVICE)
+    })
+
+    it('saves, reads, replaces, lists and removes a credential', function () {
+      handler.saveAuth({account: ACCOUNT, service: SERVICE, token: TOKEN})
+      expect(handler.getAuth(ACCOUNT, SERVICE)).to.equal(TOKEN)
+      expect(handler.listAccounts(SERVICE)).to.deep.equal([ACCOUNT])
+
+      handler.saveAuth({account: ACCOUNT, service: SERVICE, token: NEW_TOKEN})
+      expect(handler.getAuth(ACCOUNT, SERVICE)).to.equal(NEW_TOKEN)
+      expect(handler.listAccounts(SERVICE)).to.deep.equal([ACCOUNT])
+
+      handler.removeAuth(ACCOUNT, SERVICE)
+      expect(handler.getAuthIfAvailable(ACCOUNT, SERVICE)).to.equal(undefined)
+      expect(handler.listAccounts(SERVICE)).to.deep.equal([])
+    })
+
+    it('reports a missing credential as absent, not as a failure', function () {
+      expect(handler.getAuthIfAvailable(ACCOUNT, SERVICE)).to.equal(undefined)
+      expect(() => handler.removeAuth(ACCOUNT, SERVICE)).to.not.throw()
+      expect(handler.listAccounts(SERVICE)).to.deep.equal([])
+    })
+
+    // PowerShell reads the token from stdin and writes values to stdout as
+    // UTF-8, whatever the console's code page.
+    it('saves, reads and lists non-ASCII values on Windows', function () {
+      if (process.platform !== 'win32') this.skip()
+
+      const account = 'josé-ü-日本@example.com'
+      const token = 'tök€n-日本'
+      try {
+        handler.saveAuth({account, service: SERVICE, token})
+        expect(handler.getAuth(account, SERVICE)).to.equal(token)
+        expect(handler.listAccounts(SERVICE)).to.deep.equal([account])
+      } finally {
+        handler.removeAuth(account, SERVICE)
+      }
     })
   })
 

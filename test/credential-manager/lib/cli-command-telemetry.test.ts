@@ -1,3 +1,5 @@
+import type {NodeOptions} from '@sentry/node'
+
 import {expect, use} from 'chai'
 import chaiAsPromised from 'chai-as-promised'
 import {restore, stub} from 'sinon'
@@ -11,6 +13,29 @@ import {CredentialStore} from '../../../src/credential-manager-core/lib/credenti
 
 use(chaiAsPromised)
 
+/** Reports one error and returns the `beforeSend` passed to Sentry. */
+async function beforeSend(): Promise<NonNullable<NodeOptions['beforeSend']>> {
+  delete process.env.CI
+  process.env.NODE_ENV = 'development'
+  delete process.env.IS_HEROKU_TEST_ENV
+  delete process.env.DISABLE_TELEMETRY
+  delete process.env.DO_NOT_TRACK
+
+  stub(credentialSentrySdk, 'getClient').returns()
+  const initStub = stub(credentialSentrySdk, 'init')
+  stub(credentialSentrySdk, 'captureException')
+  stub(credentialSentrySdk, 'flush').resolves(true)
+
+  await reportCredentialStoreError(new Error('x'), {
+    credentialStore: CredentialStore.MacOSKeychain,
+    operation: 'getAuth',
+  })
+
+  const send = initStub.firstCall.args[0]?.beforeSend
+  expect(send).to.be.a('function')
+  return send!
+}
+
 describe('cli-command-telemetry', function () {
   afterEach(function () {
     restore()
@@ -18,6 +43,7 @@ describe('cli-command-telemetry', function () {
     process.env.NODE_ENV = 'test'
     delete process.env.IS_HEROKU_TEST_ENV
     delete process.env.DISABLE_TELEMETRY
+    delete process.env.DO_NOT_TRACK
   })
 
   describe('shouldReportCredentialErrorsToSentry', function () {
@@ -43,6 +69,28 @@ describe('cli-command-telemetry', function () {
       process.env.NODE_ENV = 'development'
       expect(shouldReportCredentialErrorsToSentry()).to.equal(false)
     })
+
+    for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']) {
+      for (const value of ['1', 'true', 'TRUE', 'yes', ' Yes ']) {
+        it(`returns false when ${name} is ${JSON.stringify(value)}`, function () {
+          process.env[name] = value
+          process.env.NODE_ENV = 'development'
+          expect(shouldReportCredentialErrorsToSentry()).to.equal(false)
+        })
+      }
+
+      for (const value of ['', '0', 'false', 'no']) {
+        it(`returns true when ${name} is ${JSON.stringify(value)}`, function () {
+          delete process.env.CI
+          delete process.env.IS_HEROKU_TEST_ENV
+          delete process.env.DISABLE_TELEMETRY
+          delete process.env.DO_NOT_TRACK
+          process.env[name] = value
+          process.env.NODE_ENV = 'development'
+          expect(shouldReportCredentialErrorsToSentry()).to.equal(true)
+        })
+      }
+    }
 
     it('returns true when reporting is allowed', function () {
       delete process.env.CI
@@ -102,6 +150,82 @@ describe('cli-command-telemetry', function () {
           credential_operation: 'getAuth',
           credential_store: CredentialStore.MacOSKeychain,
         },
+      })
+    })
+
+    it('does not send the hostname', async function () {
+      delete process.env.CI
+      process.env.NODE_ENV = 'development'
+      delete process.env.IS_HEROKU_TEST_ENV
+      delete process.env.DISABLE_TELEMETRY
+      delete process.env.DO_NOT_TRACK
+
+      stub(credentialSentrySdk, 'getClient').returns()
+      const initStub = stub(credentialSentrySdk, 'init')
+      stub(credentialSentrySdk, 'captureException')
+      stub(credentialSentrySdk, 'flush').resolves(true)
+
+      await reportCredentialStoreError(new Error('x'), {
+        credentialStore: CredentialStore.WindowsCredentialManager,
+        operation: 'getAuth',
+      })
+
+      expect(initStub.calledOnce).to.equal(true)
+      expect(initStub.firstCall.args[0]).to.include({includeServerName: false})
+    })
+
+    it('does not install the Sentry default integrations in the host process', async function () {
+      delete process.env.CI
+      process.env.NODE_ENV = 'development'
+      delete process.env.IS_HEROKU_TEST_ENV
+      delete process.env.DISABLE_TELEMETRY
+      delete process.env.DO_NOT_TRACK
+
+      stub(credentialSentrySdk, 'getClient').returns()
+      const initStub = stub(credentialSentrySdk, 'init')
+      stub(credentialSentrySdk, 'captureException')
+      stub(credentialSentrySdk, 'flush').resolves(true)
+
+      await reportCredentialStoreError(new Error('x'), {
+        credentialStore: CredentialStore.WindowsCredentialManager,
+        operation: 'getAuth',
+      })
+
+      expect(initStub.firstCall.args[0]).to.include({defaultIntegrations: false})
+    })
+
+    describe('scrubbing', function () {
+      it('removes credentials and personal data from error text', async function () {
+        const token = ['HRKU', 'AAbbCC11-dd22_EE33ffGG44hh55II66jj77KK88'].join('-')
+        const scrub = await beforeSend()
+
+        const event = await scrub({
+          exception: {
+            values: [{
+              type: 'Error',
+              value: `Failed: postgres://u:p4ss@db.example.com/d (Authorization: Bearer ${token}), contact x@y.com`,
+            }],
+          },
+          type: undefined,
+        }, {}) as {exception: {values: Array<{value: string}>}}
+
+        expect(event.exception.values[0].value).to.equal('Failed: postgres://[SCRUBBED]@db.example.com/d (Authorization: Bearer [SCRUBBED]), contact [SCRUBBED]')
+      })
+
+      it('leaves ordinary error text, the error type and tags alone', async function () {
+        const scrub = await beforeSend()
+        const message = 'Failed to retrieve token from macOS Keychain: security exited with code 44'
+
+        const event = await scrub({
+          exception: {values: [{type: 'Error', value: message}]},
+          message,
+          tags: {credential_operation: 'getAuth', credential_store: 'macos'},
+          type: undefined,
+        }, {}) as {exception: {values: Array<{type: string; value: string}>}; message: string; tags: Record<string, string>}
+
+        expect(event.message).to.equal(message)
+        expect(event.exception.values[0]).to.deep.equal({type: 'Error', value: message})
+        expect(event.tags).to.deep.equal({credential_operation: 'getAuth', credential_store: 'macos'})
       })
     })
 
