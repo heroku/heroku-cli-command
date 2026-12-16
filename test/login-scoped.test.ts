@@ -1,6 +1,7 @@
 import {Config} from '@oclif/core/config'
 import {expect, fancy} from 'fancy-test'
 import nock from 'nock'
+import {hostname} from 'node:os'
 import {dirname, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import * as sinon from 'sinon'
@@ -89,7 +90,7 @@ describe('scoped login (device grant)', () => {
         expires_in: '3600',
         scope: 'app:selected.dynos.write app:selected.logs.read',
       })
-      expect(sent.description).to.match(/^Heroku CLI login from /)
+      expect(sent.description).to.equal(hostname())
       expect(ctx.stderr).to.contain('https://id.heroku.com/device')
       expect(ctx.stderr).to.contain('WDJB-MJHT')
       expect(ctx.stderr).to.contain('expires in 10 minutes')

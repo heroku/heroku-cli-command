@@ -352,7 +352,7 @@ export class Login {
         body: form({
           apps: opts.apps?.join(','),
           client_id: clientId,
-          description: `Heroku CLI login from ${hostname}`,
+          description: hostname, // api shows it as "Heroku CLI: <hostname>"
           expires_in: opts.expiresIn ? String(opts.expiresIn) : undefined,
           scope: scope.join(' '),
         }),
