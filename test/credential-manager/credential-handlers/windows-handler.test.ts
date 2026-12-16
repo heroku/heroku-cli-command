@@ -13,6 +13,10 @@ function optionsOf(call: sinon.SinonSpyCall): childProcess.ExecFileSyncOptionsWi
   return call.args[2]
 }
 
+function execError(status: number): Error {
+  return Object.assign(new Error('Command failed: powershell.exe -NoProfile -NonInteractive -Command <script>'), {status})
+}
+
 function callEveryMethod(handler: WindowsHandler, account: string, token: string): void {
   handler.getAuth(account, 'heroku-cli')
   handler.getAuthIfAvailable(account, 'heroku-cli')
@@ -35,19 +39,77 @@ describe('WindowsHandler', function () {
   })
 
   describe('running PowerShell', function () {
-    // The CLI reads the token from detached telemetry workers, which have no
-    // console, so without windowsHide each PowerShell call opens a window.
+    // The CLI also reads the token from detached telemetry workers, which have
+    // no console, so PowerShell runs hidden.
     it('runs PowerShell without a shell, and hides its window, for every call', function () {
       execFileStub.returns('my-secret-token')
       callEveryMethod(handler, 'test@example.com', 'mytoken')
 
       expect(execFileStub.callCount).to.be.greaterThan(5)
       for (const call of execFileStub.getCalls()) {
-        expect(call.args[0]).to.equal('powershell.exe')
+        expect(call.args[0]).to.match(/\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/)
         expect(call.args[1].slice(0, 3)).to.deep.equal(['-NoProfile', '-NonInteractive', '-Command'])
-        expect(optionsOf(call)).to.include({windowsHide: true})
+        expect(optionsOf(call)).to.include({encoding: 'utf8', timeout: 30_000, windowsHide: true})
         expect(optionsOf(call)).to.not.have.property('shell')
+        // The token is written to stdin, so it must be a pipe.
+        expect(optionsOf(call).stdio?.[0]).to.equal('pipe')
+        // PowerShell needs the inherited environment, such as SystemRoot and PATH.
+        expect(optionsOf(call).env).to.include({PATH: process.env.PATH})
       }
+    })
+
+    it('runs Windows PowerShell from SystemRoot, not from PATH or the current directory', function () {
+      const original = process.env.SystemRoot
+      process.env.SystemRoot = String.raw`D:\Win`
+      try {
+        execFileStub.returns('my-secret-token')
+        handler.getAuth('test@example.com', 'heroku-cli')
+      } finally {
+        if (original === undefined) delete process.env.SystemRoot
+        else process.env.SystemRoot = original
+      }
+
+      expect(execFileStub.getCall(0).args[0]).to.equal(String.raw`D:\Win\System32\WindowsPowerShell\v1.0\powershell.exe`)
+    })
+
+    it('reads stderr only where getAuth needs it for diagnostics', function () {
+      execFileStub.returns('my-secret-token')
+      callEveryMethod(handler, 'test@example.com', 'mytoken')
+
+      const stderrByScript = execFileStub.getCalls().map(call => [scriptOf(call).includes('RetrievePassword'), optionsOf(call).stdio?.[2]])
+      for (const [isGet, stderr] of stderrByScript) {
+        expect(stderr).to.equal(isGet ? 'pipe' : 'ignore')
+      }
+    })
+
+    it('refuses values containing NUL before starting PowerShell', function () {
+      expect(() => handler.listAccounts('heroku\0cli'))
+        .to.throw('Failed to list accounts in Windows Credential Manager: Credential values must not contain NUL characters')
+      expect(() => handler.removeAuth('a\0b@example.com', 'heroku-cli'))
+        .to.throw('Failed to remove token from Windows Credential Manager: Credential values must not contain NUL characters')
+      expect(() => handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token: 'tok\0en'}))
+        .to.throw('Failed to store token in Windows Credential Manager: Credential values must not contain NUL characters')
+      expect(() => handler.getAuth('a\0b@example.com', 'heroku-cli')).to.throw(/^Failed to retrieve credential$/)
+      expect(execFileStub.called).to.equal(false)
+    })
+
+    it('reports a timeout without the command line', function () {
+      execFileStub.throws(Object.assign(new Error('spawnSync powershell.exe ETIMEDOUT'), {code: 'ETIMEDOUT', signal: 'SIGTERM', status: null}))
+
+      expect(() => handler.listAccounts('heroku-cli'))
+        .to.throw(/^Failed to list accounts in Windows Credential Manager: PowerShell did not finish within 30 seconds$/)
+    })
+
+    it('keeps the token out of PowerShell transcripts and module logs', function () {
+      execFileStub.returns('my-secret-token')
+      callEveryMethod(handler, 'test@example.com', 'mytoken')
+
+      for (const call of execFileStub.getCalls()) {
+        expect(scriptOf(call)).to.not.include('New-Object')
+      }
+
+      const get = execFileStub.getCalls().find(call => scriptOf(call).includes('RetrievePassword'))
+      expect(scriptOf(get!)).to.contain('[Console]::Out.Write($credential.Password)')
     })
 
     it('keeps the account and token out of the script and the command line', function () {
@@ -111,8 +173,11 @@ describe('WindowsHandler', function () {
       execFileStub.throws(err)
 
       expect(() => handler.getAuth('missing@example.com', 'heroku-cli')).to.throw('No credentials found')
-      expect(scriptOf(execFileStub.getCall(0))).to.contain('$_.Exception.HResult -eq -2147023728')
-      expect(scriptOf(execFileStub.getCall(0))).to.contain('exit 44')
+      const script = scriptOf(execFileStub.getCall(0))
+      expect(script).to.contain('if (Test-MissingCredential $_.Exception) {\n    exit 44')
+      // PowerShell wraps method errors, so the check walks the inner exceptions.
+      expect(script).to.contain('$Exception.HResult -eq -2147023728')
+      expect(script).to.contain('$Exception = $Exception.InnerException')
     })
   })
 
@@ -426,8 +491,16 @@ user2@example.com
     })
 
     it('should throw an error when the search command fails', function () {
-      execFileStub.throws(new Error('Permission denied'))
-      expect(() => handler.listAccounts('heroku-cli')).to.throw('Failed to list accounts in Windows Credential Manager: Permission denied')
+      execFileStub.throws(execError(1))
+      expect(() => handler.listAccounts('heroku-cli'))
+        .to.throw(/^Failed to list accounts in Windows Credential Manager: PowerShell exited with code 1$/)
+    })
+
+    it('treats only a missing credential as no accounts', function () {
+      execFileStub.returns('')
+      handler.listAccounts('heroku-cli')
+
+      expect(scriptOf(execFileStub.getCall(0))).to.contain('if (Test-MissingCredential $_.Exception) {\n    exit 0\n  }\n\n  throw')
     })
   })
 
@@ -443,29 +516,16 @@ user2@example.com
       })
     })
 
-    it('should throw an error when removal fails', function () {
-      execFileStub.throws(new Error('Permission denied'))
-      expect(() => handler.removeAuth('test@example.com', 'heroku-cli')).to.throw('Failed to remove token from Windows Credential Manager: Permission denied')
+    it('should throw an error when removal fails, without the command line', function () {
+      execFileStub.throws(execError(1))
+      expect(() => handler.removeAuth('test@example.com', 'heroku-cli'))
+        .to.throw(/^Failed to remove token from Windows Credential Manager: PowerShell exited with code 1$/)
     })
 
     it('should return when the credential does not exist', function () {
-      execFileStub.throws(new Error('Element not found'))
+      execFileStub.throws(execError(44))
       expect(() => handler.removeAuth('missing@example.com', 'heroku-cli')).to.not.throw()
-    })
-
-    it('should scrub sensitive data from error messages', function () {
-      const err = new Error('Command failed: $vault.Retrieve("heroku-cli", "test@example.com")')
-      execFileStub.throws(err)
-
-      try {
-        handler.removeAuth('test@example.com', 'heroku-cli')
-        expect.fail('Should have thrown an error')
-      } catch (error) {
-        expect(error).to.be.instanceOf(Error)
-        expect((error as Error).message).to.include('Failed to remove token from Windows Credential Manager')
-        expect((error as Error).message).to.include('[SCRUBBED]')
-        expect((error as Error).message).to.not.include('test@example.com')
-      }
+      expect(scriptOf(execFileStub.getCall(0))).to.contain('if (Test-MissingCredential $_.Exception) {\n    exit 44')
     })
   })
 
@@ -479,14 +539,14 @@ user2@example.com
       }
       handler.saveAuth(authMock)
       expect(scriptOf(execFileStub.getCall(0))).to.contain('vault.Remove')
-      const addCredential = 'New-Object Windows.Security.Credentials.PasswordCredential($env:HEROKU_CREDENTIAL_SERVICE, $env:HEROKU_CREDENTIAL_ACCOUNT, $token)'
+      const addCredential = '[Windows.Security.Credentials.PasswordCredential]::new($env:HEROKU_CREDENTIAL_SERVICE, $env:HEROKU_CREDENTIAL_ACCOUNT, $token)'
       expect(scriptOf(execFileStub.getCall(1))).to.contain(addCredential)
       expect(scriptOf(execFileStub.getCall(1))).to.contain('vault.Add')
     })
 
     it('should throw an error when add command fails', function () {
       execFileStub.onFirstCall().returns('')
-      execFileStub.onSecondCall().throws(new Error('Permission denied'))
+      execFileStub.onSecondCall().throws(execError(1))
 
       const authMock = {
         account: 'test@example.com',
@@ -494,35 +554,20 @@ user2@example.com
         token: 'mytoken',
       }
 
-      expect(() => handler.saveAuth(authMock)).to.throw('Failed to store token in Windows Credential Manager: Permission denied')
+      expect(() => handler.saveAuth(authMock))
+        .to.throw(/^Failed to store token in Windows Credential Manager: PowerShell exited with code 1$/)
     })
 
-    it('should scrub sensitive data from error messages', function () {
-      execFileStub.onFirstCall().returns('')
+    it('should stop when the old credential cannot be removed', function () {
+      execFileStub.onFirstCall().throws(execError(1))
 
-      const err = new Error('Command failed: New-Object Windows.Security.Credentials.PasswordCredential("heroku-cli", "test@example.com", "mytoken")')
-      execFileStub.onSecondCall().throws(err)
-
-      const authMock = {
-        account: 'test@example.com',
-        service: 'heroku-cli',
-        token: 'mytoken',
-      }
-
-      try {
-        handler.saveAuth(authMock)
-        expect.fail('Should have thrown an error')
-      } catch (error) {
-        expect(error).to.be.instanceOf(Error)
-        expect((error as Error).message).to.include('Failed to store token in Windows Credential Manager')
-        expect((error as Error).message).to.include('[SCRUBBED]')
-        expect((error as Error).message).to.not.include('test@example.com')
-        expect((error as Error).message).to.not.include('mytoken')
-      }
+      expect(() => handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token: 'mytoken'}))
+        .to.throw(/^Failed to store token in Windows Credential Manager: PowerShell exited with code 1$/)
+      expect(execFileStub.calledOnce).to.be.true
     })
 
     it('should continue to add credential when remove fails because item does not exist', function () {
-      execFileStub.onFirstCall().throws(new Error('Element not found'))
+      execFileStub.onFirstCall().throws(execError(44))
       execFileStub.onSecondCall().returns('')
       const authMock = {
         account: 'test@example.com',

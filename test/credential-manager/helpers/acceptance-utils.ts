@@ -217,7 +217,7 @@ export function setupFakeSecurity(): FakeCredentialStoreSetup {
  * Used for testing credential store fallback behavior on Windows.
  *
  * The fake powershell command is placed in a temporary directory that is prepended to PATH,
- * ensuring it's found before the real powershell command.
+ * and on Windows also under a temporary SystemRoot, so it's found before the real one.
  *
  * @returns An object with the original PATH and a cleanup function to restore state
  */
@@ -227,7 +227,25 @@ export function setupFakePowerShell(): FakeCredentialStoreSetup {
     : '#!/bin/bash\nexit 1\n'
 
   const commandName = process.platform === 'win32' ? 'powershell.exe' : 'powershell'
-  return setupFakeCommand(commandName, scriptContent)
+  const setup = setupFakeCommand(commandName, scriptContent)
+  if (process.platform !== 'win32') return setup
+
+  // The Windows handler runs PowerShell from %SystemRoot%, not from PATH, so
+  // put the fake there too. It isn't a real executable, so starting it fails.
+  const fakeDir = path.join(setup.tmpDir, 'System32', 'WindowsPowerShell', 'v1.0')
+  fs.mkdirSync(fakeDir, {recursive: true})
+  fs.writeFileSync(path.join(fakeDir, 'powershell.exe'), scriptContent)
+  const originalSystemRoot = process.env.SystemRoot
+  process.env.SystemRoot = setup.tmpDir
+
+  return {
+    ...setup,
+    cleanup() {
+      if (originalSystemRoot === undefined) delete process.env.SystemRoot
+      else process.env.SystemRoot = originalSystemRoot
+      setup.cleanup()
+    },
+  }
 }
 
 /**
