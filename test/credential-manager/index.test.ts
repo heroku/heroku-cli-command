@@ -150,7 +150,7 @@ describe('credential-manager', function () {
     // macOS runs a shell command; Windows runs a fixed PowerShell script, passed after -Command.
     const missingCredentialPlatforms = [
       {
-        command: 'security find-generic-password', commandOf: (args: unknown[]) => args[0], method: 'execSync', name: 'macOS', platform: 'darwin',
+        command: 'find-generic-password', commandOf: (args: unknown[]) => (args[1] as string[])[0], method: 'execFileSync', name: 'macOS', platform: 'darwin',
       },
       {
         command: 'PasswordVault', commandOf: (args: unknown[]) => (args[1] as string[])[3], method: 'execFileSync', name: 'Windows', platform: 'win32',
