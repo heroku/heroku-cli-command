@@ -45,6 +45,13 @@ function readPackageVersion(): string {
   return releaseCache
 }
 
+const OPT_OUT_VALUES = new Set(['1', 'true', 'yes'])
+
+/** Whether an opt-out variable is set to turn telemetry off, as the Heroku CLI reads it. */
+function isOptOut(value: string | undefined): boolean {
+  return value !== undefined && OPT_OUT_VALUES.has(value.trim().toLowerCase())
+}
+
 export function shouldReportCredentialErrorsToSentry(): boolean {
   if (process.env.CI === 'true') {
     return false
@@ -58,7 +65,7 @@ export function shouldReportCredentialErrorsToSentry(): boolean {
     return false
   }
 
-  if (process.env.DISABLE_TELEMETRY === 'true') {
+  if (isOptOut(process.env.DISABLE_TELEMETRY) || isOptOut(process.env.DO_NOT_TRACK)) {
     return false
   }
 
@@ -84,6 +91,8 @@ function ensureCredentialSentryInitialized(): void {
     },
     dsn: DSN,
     environment: isDev ? 'development' : 'production',
+    // The machine's hostname often contains the user's name.
+    includeServerName: false,
     release: `@heroku-cli/command@${readPackageVersion()}`,
     skipOpenTelemetrySetup: true,
   })

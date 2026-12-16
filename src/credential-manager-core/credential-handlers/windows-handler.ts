@@ -14,6 +14,17 @@ interface RedactedDiagnostic {
 }
 
 /**
+ * Options for running a PowerShell command. The window is hidden because the
+ * Heroku CLI reads the login from detached telemetry workers, which have no
+ * console, so each call would otherwise open one.
+ */
+function powershellOptions(stderr: 'ignore' | 'pipe'): childProcess.ExecSyncOptionsWithStringEncoding {
+  return {
+    encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', stderr], windowsHide: true,
+  }
+}
+
+/**
  * Handles credential storage and retrieval using the Windows Credential Manager.
  * Uses PowerShell commands to interact with the Windows.Security.Credentials.PasswordVault API.
  */
@@ -66,7 +77,7 @@ export class WindowsHandler {
       $credential.Password
     `
 
-      const output = childProcess.execSync(psCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'pipe']})
+      const output = childProcess.execSync(psCommand, powershellOptions('pipe'))
       const token = output.trim()
 
       if (!token) {
@@ -111,7 +122,7 @@ export class WindowsHandler {
       }
     `
 
-      const output = childProcess.execSync(psCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'ignore']})
+      const output = childProcess.execSync(psCommand, powershellOptions('ignore'))
 
       // Expected output format:
       // user1@example.com
@@ -146,7 +157,7 @@ export class WindowsHandler {
       $credential = $vault.Retrieve("${service}", "${account}")
       $vault.Remove($credential)
     `
-      childProcess.execSync(psCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'ignore']})
+      childProcess.execSync(psCommand, powershellOptions('ignore'))
     } catch (error) {
       const {message} = error as Error
       if (this.isMissingVaultCredential(message)) {
@@ -174,7 +185,7 @@ export class WindowsHandler {
         $credential = $vault.Retrieve("${auth.service}", "${auth.account}")
         $vault.Remove($credential)
       `
-        childProcess.execSync(removeCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'ignore']})
+        childProcess.execSync(removeCommand, powershellOptions('ignore'))
       } catch {
         // noop - item does not exist
       }
@@ -186,7 +197,7 @@ export class WindowsHandler {
       $credential = New-Object Windows.Security.Credentials.PasswordCredential("${auth.service}", "${auth.account}", "${auth.token}")
       $vault.Add($credential)
     `
-      childProcess.execSync(addCommand, {encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', 'ignore']})
+      childProcess.execSync(addCommand, powershellOptions('ignore'))
     } catch (error) {
       const {message} = error as Error
       throw new Error(`Failed to store token in Windows Credential Manager: ${this.scrubError(message)}`)

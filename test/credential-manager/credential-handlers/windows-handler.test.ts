@@ -17,6 +17,24 @@ describe('WindowsHandler', function () {
     execSyncStub.restore()
   })
 
+  describe('PowerShell windows', function () {
+    // The CLI reads the login from detached telemetry workers, which have no
+    // console, so without windowsHide each PowerShell call opens a window.
+    it('hides the window for every PowerShell call', function () {
+      execSyncStub.returns('my-secret-token')
+      handler.getAuth('test@example.com', 'heroku-cli')
+      handler.getAuthIfAvailable('test@example.com', 'heroku-cli')
+      handler.listAccounts('heroku-cli')
+      handler.removeAuth('test@example.com', 'heroku-cli')
+      handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token: 'mytoken'})
+
+      expect(execSyncStub.callCount).to.be.greaterThan(5)
+      for (const call of execSyncStub.getCalls()) {
+        expect(call.args[1]).to.include({shell: 'powershell', windowsHide: true})
+      }
+    })
+  })
+
   describe('getAuth', function () {
     it('should call execSync with the correct arguments to retrieve the token for the specified service and account', function () {
       execSyncStub.returns('my-secret-token')

@@ -18,6 +18,7 @@ describe('cli-command-telemetry', function () {
     process.env.NODE_ENV = 'test'
     delete process.env.IS_HEROKU_TEST_ENV
     delete process.env.DISABLE_TELEMETRY
+    delete process.env.DO_NOT_TRACK
   })
 
   describe('shouldReportCredentialErrorsToSentry', function () {
@@ -43,6 +44,28 @@ describe('cli-command-telemetry', function () {
       process.env.NODE_ENV = 'development'
       expect(shouldReportCredentialErrorsToSentry()).to.equal(false)
     })
+
+    for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']) {
+      for (const value of ['1', 'true', 'TRUE', 'yes', ' Yes ']) {
+        it(`returns false when ${name} is ${JSON.stringify(value)}`, function () {
+          process.env[name] = value
+          process.env.NODE_ENV = 'development'
+          expect(shouldReportCredentialErrorsToSentry()).to.equal(false)
+        })
+      }
+
+      for (const value of ['', '0', 'false', 'no']) {
+        it(`returns true when ${name} is ${JSON.stringify(value)}`, function () {
+          delete process.env.CI
+          delete process.env.IS_HEROKU_TEST_ENV
+          delete process.env.DISABLE_TELEMETRY
+          delete process.env.DO_NOT_TRACK
+          process.env[name] = value
+          process.env.NODE_ENV = 'development'
+          expect(shouldReportCredentialErrorsToSentry()).to.equal(true)
+        })
+      }
+    }
 
     it('returns true when reporting is allowed', function () {
       delete process.env.CI
@@ -103,6 +126,27 @@ describe('cli-command-telemetry', function () {
           credential_store: CredentialStore.MacOSKeychain,
         },
       })
+    })
+
+    it('does not send the hostname', async function () {
+      delete process.env.CI
+      process.env.NODE_ENV = 'development'
+      delete process.env.IS_HEROKU_TEST_ENV
+      delete process.env.DISABLE_TELEMETRY
+      delete process.env.DO_NOT_TRACK
+
+      stub(credentialSentrySdk, 'getClient').returns()
+      const initStub = stub(credentialSentrySdk, 'init')
+      stub(credentialSentrySdk, 'captureException')
+      stub(credentialSentrySdk, 'flush').resolves(true)
+
+      await reportCredentialStoreError(new Error('x'), {
+        credentialStore: CredentialStore.WindowsCredentialManager,
+        operation: 'getAuth',
+      })
+
+      expect(initStub.calledOnce).to.equal(true)
+      expect(initStub.firstCall.args[0]).to.include({includeServerName: false})
     })
 
     it('calls close on Sentry client after flush', async function () {
