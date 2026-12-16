@@ -12,6 +12,7 @@ import {APIClient, HerokuAPIError} from './api-client.js'
 import {getStorageConfig} from './credential-manager-core/lib/credential-storage-selector.js'
 import {writeLoginState} from './credential-manager-core/lib/login-state.js'
 import {saveAuth} from './credential-manager.js'
+import {LOGIN_TEMPLATES, templateScopes} from './login-templates.js'
 import {prompter} from './prompter.js'
 import {vars} from './vars.js'
 
@@ -28,11 +29,45 @@ export const NONINTERACTIVE_LOGIN_ERROR_CODE = 'HEROKU_NONINTERACTIVE_LOGIN'
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export namespace Login {
   export interface Options {
+    /** Apps to pre-check in the approval page's picker (names). A hint: the person still confirms. */
+    apps?: string[]
     browser?: string
+    /** Print the URL and code without opening a browser (scoped logins). */
+    device?: boolean
     expiresIn?: number
-    method?: 'browser' | 'interactive' | 'sso'
+    method?: 'browser' | 'device' | 'interactive' | 'sso'
+    /** Granular scopes for a scoped login (RFC 8628 device grant). Exclusive with `template`. */
+    scope?: string[]
+    /** A template name (see LOGIN_TEMPLATES) that expands to scopes. Exclusive with `scope`. */
+    template?: string
   }
 }
+
+// The Heroku CLI's registered client (api's cimd_clients.yml), overridable with HEROKU_OAUTH_CLIENT_ID.
+const CLI_CLIENT_ID = '9f3e1c13-5c0b-4e13-9c13-c11000000013'
+const DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code'
+
+interface DeviceAuthorization {
+  device_code: string
+  expires_in: number
+  interval?: number
+  user_code: string
+  verification_uri: string
+  verification_uri_complete?: string
+}
+
+// http-call's `http` debug output prints response bodies, which here hold device codes and tokens. Switch the debug
+// namespaces off for the call, then restore them.
+async function withoutHttpDebug<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = debug.disable()
+  try {
+    return await fn()
+  } finally {
+    if (previous) debug.enable(previous)
+  }
+}
+
+const form = (fields: Record<string, string | undefined>) => new URLSearchParams(Object.entries(fields).filter((e): e is [string, string] => e[1] !== undefined && e[1] !== '')).toString()
 
 interface NetrcEntry {
   login: string
@@ -46,6 +81,10 @@ export class Login {
 
   constructor(private readonly config: Config, private readonly heroku: APIClient) {}
 
+  get identityHost(): string {
+    return process.env.HEROKU_IDENTITY_HOST || 'https://id.heroku.com'
+  }
+
   async login(opts: Login.Options = {}): Promise<void> {
     let loggedIn = false
     try {
@@ -54,7 +93,22 @@ export class Login {
         if (!loggedIn) ux.error('timed out')
       }, 1000 * 60 * 10).unref()
 
-      if (process.env.HEROKU_API_KEY) ux.error('Cannot log in with HEROKU_API_KEY set')
+      if (process.env.HEROKU_API_KEY) ux.error('Cannot log in with HEROKU_API_KEY set: unset HEROKU_API_KEY first; it wins over any login')
+      const scoped = Boolean(opts.scope?.length || opts.template)
+      if (scoped) {
+        if (opts.scope?.length && opts.template) ux.error('--scope and --template cannot be used together')
+        if (opts.template && !templateScopes(opts.template)) {
+          ux.error(`Unknown template "${opts.template}". Templates: ${LOGIN_TEMPLATES.join(', ')}`)
+        }
+
+        if (opts.method && opts.method !== 'device') ux.error('--scope and --template need the device login (not -i or sso)')
+        // api caps a scoped login's lifetime by its own setting, so the 30-day cap doesn't apply
+        const auth = await this.device(opts)
+        await this.saveToken(auth)
+        return
+      }
+
+      if (opts.device) ux.error('--device needs --scope or --template')
       if (opts.expiresIn && opts.expiresIn > thirtyDays) ux.error('Cannot set an expiration longer than thirty days')
 
       const previousToken = await this.heroku.getAuth()
@@ -134,6 +188,19 @@ export class Login {
   async logout(token?: string) {
     const resolvedToken = token ?? await this.heroku.getAuth()
     if (!resolvedToken) return cliDebug('no credentials to logout')
+    // A scoped login (granular scopes only) can't use the two calls below, which need `global`. Its token is its own
+    // authorization's only token, so deleting it revokes the login.
+    if (await this.isGranularLogin(resolvedToken)) {
+      await HTTP.delete(`${vars.apiUrl}/oauth/tokens/~`, headers(resolvedToken))
+        .catch(error => {
+          if (!error.http) throw error
+          // already gone
+          if (error.http.statusCode === 401 || error.http.statusCode === 404) return
+          throw error
+        })
+      return
+    }
+
     const requests: Promise<any>[] = []
     // for SSO logins we delete the session since those do not show up in
     // authorizations because they are created a trusted client
@@ -144,7 +211,7 @@ export class Login {
           return
         }
 
-        if (error.http.statusCode === 401) {
+        if (error.http.statusCode === 401 || error.http.statusCode === 403) {
           return
         }
 
@@ -167,7 +234,7 @@ export class Login {
       })
       .catch(error => {
         if (!error.http) throw error
-        if (error.http.statusCode === 401) {
+        if (error.http.statusCode === 401 || error.http.statusCode === 403) {
           return []
         }
 
@@ -175,6 +242,12 @@ export class Login {
       }))
 
     await Promise.all(requests)
+  }
+
+  protected sleep(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      setTimeout(resolve, ms)
+    })
   }
 
   private async browser(browser?: string): Promise<NetrcEntry> {
@@ -264,6 +337,58 @@ export class Login {
     }
   }
 
+  // A scoped login: an RFC 8628 device grant at the identity host. The person approves in a browser, signed in at
+  // id.heroku.com; the CLI polls, then reads the email from /oauth/authorizations/current (a scoped token can't read
+  // /account). The token is never printed.
+  private async device(opts: Login.Options): Promise<NetrcEntry> {
+    const scope = opts.scope?.length ? opts.scope : templateScopes(opts.template!)!
+    const clientId = process.env.HEROKU_OAUTH_CLIENT_ID || CLI_CLIENT_ID
+    const formHeaders = {accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded'}
+
+    let grant: DeviceAuthorization
+    try {
+      const {body} = await withoutHttpDebug(() => HTTP.post<DeviceAuthorization>(`${this.identityHost}/oauth/device_authorization`, {
+        body: form({
+          apps: opts.apps?.join(','),
+          client_id: clientId,
+          description: `Heroku CLI login from ${hostname}`,
+          expires_in: opts.expiresIn ? String(opts.expiresIn) : undefined,
+          scope: scope.join(' '),
+        }),
+        headers: formHeaders,
+      }))
+      grant = body
+    } catch (error: any) {
+      this.throwDeviceError(error)
+    }
+
+    const url = grant.verification_uri_complete ?? grant.verification_uri
+    ux.stderr(`heroku: To log in, open ${ansis.greenBright(grant.verification_uri)} and enter the code ${ansis.bold(grant.user_code)}`)
+    if (grant.verification_uri_complete) ux.stderr(`heroku: Or open ${ansis.greenBright(grant.verification_uri_complete)}`)
+    ux.stderr(`heroku: The code expires in ${Math.round(grant.expires_in / 60)} minutes. Scopes: ${scope.join(' ')}`)
+    if (!opts.device) {
+      try {
+        const open = (await import('open')).default
+        const cp = await open(url, {wait: false, ...(opts.browser ? {app: {name: opts.browser}} : {})})
+        cp.on('error', () => {})
+      } catch {
+        // the URL is printed above
+      }
+    }
+
+    ux.action.start('heroku: Waiting for approval')
+    const token = await this.pollDeviceToken(grant, clientId, formHeaders)
+    ux.action.stop()
+
+    ux.action.start('Logging in')
+    const {body: current} = await HTTP.get<{user?: {email?: string}}>(`${vars.apiUrl}/oauth/authorizations/current`, headers(token))
+    ux.action.stop()
+    const email = current.user?.email
+    if (!email) ux.error('Logged in, but the token\'s authorization has no email')
+    this.heroku.setAuthEntry({account: email, token})
+    return {login: email, password: token}
+  }
+
   private getLoginMethodFromPromptKey(key: string): 'browser' {
     if (key === '\u0003') {
       ux.error('Login cancelled by user', {exit: 130})
@@ -330,6 +455,49 @@ export class Login {
     return localToken.startsWith(prefix) && (suffix === '' || localToken.endsWith(suffix))
   }
 
+  // Whether the token holds granular scopes only (app:..., team:...), per GET /oauth/authorizations/current. Any
+  // failure (an older api, a network error) means "no": today's logout then runs unchanged.
+  private async isGranularLogin(token: string): Promise<boolean> {
+    try {
+      const {body} = await HTTP.get<{scope?: string[]}>(`${vars.apiUrl}/oauth/authorizations/current`, headers(token))
+      const scopes = body.scope ?? []
+      return scopes.length > 0 && scopes.every(s => /^(app|team):/.test(s))
+    } catch {
+      return false
+    }
+  }
+
+  private async pollDeviceToken(grant: DeviceAuthorization, clientId: string, formHeaders: Record<string, string>): Promise<string> {
+    let interval = grant.interval ?? 5
+    const deadline = Date.now() + (grant.expires_in * 1000)
+    while (Date.now() < deadline) {
+      // eslint-disable-next-line no-await-in-loop
+      await this.sleep(interval * 1000)
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const {body} = await withoutHttpDebug(() => HTTP.post<{access_token?: string}>(`${this.identityHost}/oauth/token`, {
+          body: form({client_id: clientId, device_code: grant.device_code, grant_type: DEVICE_GRANT_TYPE}),
+          headers: formHeaders,
+        }))
+        if (body.access_token) return body.access_token
+        cliDebug('device grant: token response without an access_token')
+      } catch (error: any) {
+        const code = error.http?.body?.error
+        if (code === 'authorization_pending') continue
+        if (code === 'slow_down') {
+          interval += 5
+          continue
+        }
+
+        if (code === 'access_denied') ux.error('Login was denied in the browser')
+        if (code === 'expired_token') ux.error('The code expired before it was approved. Run `heroku login` again.')
+        this.throwDeviceError(error)
+      }
+    }
+
+    return ux.error('The code expired before it was approved. Run `heroku login` again.')
+  }
+
   private async saveToken(entry: NetrcEntry) {
     await saveAuth(entry.login, entry.password, [vars.apiHost, vars.httpGitHost])
     const config = getStorageConfig()
@@ -378,5 +546,14 @@ machine, please manually open the URL above in your browser.\n`))
       login: account.email!,
       password,
     }
+  }
+
+  private throwDeviceError(error: any): never {
+    const body = error.http?.body
+    if (body?.error_description || body?.error) {
+      ux.error(`Login failed: ${body.error_description ?? body.error}${body.error_description && body.error ? ` (${body.error})` : ''}`)
+    }
+
+    throw error
   }
 }

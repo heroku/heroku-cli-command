@@ -303,6 +303,7 @@ describe('logout', () => {
   beforeEach(() => {
     api = nock('https://api.heroku.com')
     api.delete('/oauth/sessions/~').reply(200, {})
+    api.get('/oauth/authorizations/current').reply(200, {scope: ['global']})
   })
 
   afterEach(() => {
