@@ -54,7 +54,7 @@ describe('WindowsHandler', function () {
         // The token is written to stdin, so it must be a pipe.
         expect(optionsOf(call).stdio?.[0]).to.equal('pipe')
         // PowerShell needs the inherited environment, such as SystemRoot and PATH.
-        expect(optionsOf(call).env).to.include({PATH: process.env.PATH})
+        expect(optionsOf(call).env).to.include({...process.env})
       }
     })
 
