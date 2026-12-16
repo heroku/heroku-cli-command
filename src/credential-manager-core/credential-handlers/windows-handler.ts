@@ -13,15 +13,75 @@ interface RedactedDiagnostic {
   message: string
 }
 
-/**
- * Options for running a PowerShell command. The window is hidden because the
- * Heroku CLI reads the login from detached telemetry workers, which have no
- * console, so each call would otherwise open one.
- */
-function powershellOptions(stderr: 'ignore' | 'pipe'): childProcess.ExecSyncOptionsWithStringEncoding {
-  return {
-    encoding: 'utf8', shell: 'powershell', stdio: ['pipe', 'pipe', stderr], windowsHide: true,
+const SERVICE_VARIABLE = 'HEROKU_CREDENTIAL_SERVICE'
+const ACCOUNT_VARIABLE = 'HEROKU_CREDENTIAL_ACCOUNT'
+
+const LOAD_VAULT = `
+$ErrorActionPreference = 'Stop'
+[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
+$vault = New-Object Windows.Security.Credentials.PasswordVault
+`
+
+const GET_AUTH_SCRIPT = `${LOAD_VAULT}
+try {
+  $credential = $vault.Retrieve($env:${SERVICE_VARIABLE}, $env:${ACCOUNT_VARIABLE})
+} catch {
+  if ($_.Exception.HResult -eq -2147023728) {
+    exit ${MISSING_CREDENTIAL_EXIT_CODE}
   }
+
+  throw
+}
+$credential.Password
+`
+
+const LIST_ACCOUNTS_SCRIPT = `${LOAD_VAULT}
+try {
+  $creds = $vault.FindAllByResource($env:${SERVICE_VARIABLE})
+  $creds | ForEach-Object { $_.UserName }
+} catch {
+  # No credentials found for this resource
+  exit 0
+}
+`
+
+const REMOVE_AUTH_SCRIPT = `${LOAD_VAULT}
+$credential = $vault.Retrieve($env:${SERVICE_VARIABLE}, $env:${ACCOUNT_VARIABLE})
+$vault.Remove($credential)
+`
+
+const ADD_AUTH_SCRIPT = `${LOAD_VAULT}
+$token = [Console]::In.ReadToEnd()
+$credential = New-Object Windows.Security.Credentials.PasswordCredential($env:${SERVICE_VARIABLE}, $env:${ACCOUNT_VARIABLE}, $token)
+$vault.Add($credential)
+`
+
+interface PowerShellValues {
+  account?: string
+  service: string
+  token?: string
+}
+
+/**
+ * Runs one of the fixed PowerShell scripts above, without a shell. The service
+ * and account reach the script as environment variables and the token on
+ * stdin, so PowerShell never parses them as code, and none of them appears in
+ * the command line or in PowerShell's script logging. The window is hidden
+ * because the Heroku CLI reads the token from detached telemetry workers,
+ * which have no console, so each call would otherwise open one.
+ */
+function runPowerShell(script: string, values: PowerShellValues, stderr: 'ignore' | 'pipe'): string {
+  return childProcess.execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      [SERVICE_VARIABLE]: values.service,
+      ...(values.account !== undefined && {[ACCOUNT_VARIABLE]: values.account}),
+    },
+    input: values.token ?? '',
+    stdio: ['pipe', 'pipe', stderr],
+    windowsHide: true,
+  })
 }
 
 /**
@@ -61,23 +121,7 @@ export class WindowsHandler {
    */
   public getAuthIfAvailable(account: string, service: string): string | undefined {
     try {
-      const psCommand = `
-      $ErrorActionPreference = 'Stop'
-      [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-      $vault = New-Object Windows.Security.Credentials.PasswordVault
-      try {
-        $credential = $vault.Retrieve("${service}", "${account}")
-      } catch {
-        if ($_.Exception.HResult -eq -2147023728) {
-          exit ${MISSING_CREDENTIAL_EXIT_CODE}
-        }
-
-        throw
-      }
-      $credential.Password
-    `
-
-      const output = childProcess.execSync(psCommand, powershellOptions('pipe'))
+      const output = runPowerShell(GET_AUTH_SCRIPT, {account, service}, 'pipe')
       const token = output.trim()
 
       if (!token) {
@@ -109,20 +153,7 @@ export class WindowsHandler {
    */
   public listAccounts(service: string): string[] {
     try {
-      const psCommand = `
-      $ErrorActionPreference = 'Stop'
-      [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-      $vault = New-Object Windows.Security.Credentials.PasswordVault
-      try {
-        $creds = $vault.FindAllByResource("${service}")
-        $creds | ForEach-Object { $_.UserName }
-      } catch {
-        # No credentials found for this resource
-        exit 0
-      }
-    `
-
-      const output = childProcess.execSync(psCommand, powershellOptions('ignore'))
+      const output = runPowerShell(LIST_ACCOUNTS_SCRIPT, {service}, 'ignore')
 
       // Expected output format:
       // user1@example.com
@@ -150,14 +181,7 @@ export class WindowsHandler {
    */
   public removeAuth(account: string, service: string): void {
     try {
-      const psCommand = `
-      $ErrorActionPreference = 'Stop'
-      [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-      $vault = New-Object Windows.Security.Credentials.PasswordVault
-      $credential = $vault.Retrieve("${service}", "${account}")
-      $vault.Remove($credential)
-    `
-      childProcess.execSync(psCommand, powershellOptions('ignore'))
+      runPowerShell(REMOVE_AUTH_SCRIPT, {account, service}, 'ignore')
     } catch (error) {
       const {message} = error as Error
       if (this.isMissingVaultCredential(message)) {
@@ -178,26 +202,12 @@ export class WindowsHandler {
   public saveAuth(auth: KeychainAuthEntry): void {
     try {
       try {
-        const removeCommand = `
-        $ErrorActionPreference = 'Stop'
-        [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-        $vault = New-Object Windows.Security.Credentials.PasswordVault
-        $credential = $vault.Retrieve("${auth.service}", "${auth.account}")
-        $vault.Remove($credential)
-      `
-        childProcess.execSync(removeCommand, powershellOptions('ignore'))
+        runPowerShell(REMOVE_AUTH_SCRIPT, {account: auth.account, service: auth.service}, 'ignore')
       } catch {
         // noop - item does not exist
       }
 
-      const addCommand = `
-      $ErrorActionPreference = 'Stop'
-      [void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]
-      $vault = New-Object Windows.Security.Credentials.PasswordVault
-      $credential = New-Object Windows.Security.Credentials.PasswordCredential("${auth.service}", "${auth.account}", "${auth.token}")
-      $vault.Add($credential)
-    `
-      childProcess.execSync(addCommand, powershellOptions('ignore'))
+      runPowerShell(ADD_AUTH_SCRIPT, {account: auth.account, service: auth.service, token: auth.token}, 'ignore')
     } catch (error) {
       const {message} = error as Error
       throw new Error(`Failed to store token in Windows Credential Manager: ${this.scrubError(message)}`)
