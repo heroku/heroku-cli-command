@@ -230,12 +230,8 @@ describe('api_client', () => {
         cmd.config = ctx.config
         const loginError = new Error('login cancelled by user')
         const loginStub = sinon.stub(cmd.heroku, 'login').rejects(loginError)
-        let pauseCallbackCompleted = false
-        const pauseStub = sinon.stub(ux.action, 'pauseAsync').callsFake(async fn => {
-          const result = await fn()
-          pauseCallbackCompleted = true
-          return result
-        })
+
+        ux.action.start('Creating postgresql-ellipsoidal-12345 on my-app...')
 
         let caught: unknown
         try {
@@ -245,9 +241,41 @@ describe('api_client', () => {
         }
 
         expect(caught).to.equal(loginError)
-        expect(pauseCallbackCompleted).to.be.true
-        expect(pauseStub.calledOnce).to.be.true
         expect(loginStub.calledOnce).to.be.true
+        expect(ux.action.task?.active).to.be.true
+        expect(ux.action.task?.action).to.equal('Creating postgresql-ellipsoidal-12345 on my-app...')
+
+        ux.action.stop()
+      })
+
+    test
+      .it('restores the original action when a subsequent login spinner is left dangling', async ctx => {
+        stubCredentialManager('stale-token')
+        api.get('/account').reply(401)
+
+        const cmd = new Command([], ctx.config)
+        cmd.config = ctx.config
+        const loginError = new Error('auth host error')
+        const loginStub = sinon.stub(cmd.heroku, 'login').callsFake(async () => {
+          ux.action.start('heroku: Waiting for login')
+          throw loginError
+        })
+
+        ux.action.start('Creating postgresql-ellipsoidal-12345 on my-app...')
+
+        let caught: unknown
+        try {
+          await cmd.heroku.get('/account')
+        } catch (error) {
+          caught = error
+        }
+
+        expect(caught).to.equal(loginError)
+        expect(loginStub.calledOnce).to.be.true
+        expect(ux.action.task?.active).to.be.true
+        expect(ux.action.task?.action).to.equal('Creating postgresql-ellipsoidal-12345 on my-app...')
+
+        ux.action.stop()
       })
   })
 

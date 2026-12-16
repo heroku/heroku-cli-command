@@ -20,6 +20,27 @@ import {yubikey} from './yubikey.js'
 export const ALLOWED_HEROKU_DOMAINS = Object.freeze(['heroku.com', 'herokai.com', 'herokuspace.com', 'herokudev.com'])
 export const LOCALHOST_DOMAINS = Object.freeze(['localhost', '127.0.0.1'])
 
+// ux.action.pauseAsync resumes whatever action is live once `fn` resolves - not
+// necessarily the original action we paused. Therefore, we snapshot the original
+// ourselves so we can restore it once `fn` is done.
+async function pauseExistingAction<T>(fn: () => Promise<T>): Promise<T> {
+  const originalTask = ux.action.task
+  const originalAction = originalTask?.action ?? ''
+  const originalWasActive = Boolean(originalTask?.active)
+
+  try {
+    return await ux.action.pauseAsync(fn)
+  } finally {
+    const currentTask = ux.action.task
+    const currentAction = currentTask?.action
+    const currentIsActive = Boolean(currentTask?.active)
+
+    if (originalWasActive && (!currentIsActive || currentAction !== originalAction)) {
+      ux.action.start(originalAction, originalTask?.status)
+    }
+  }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export namespace APIClient {
   export interface Options extends HTTPRequestOptions {
@@ -231,17 +252,12 @@ export class APIClient {
                 throw new Error('The token provided to HEROKU_API_KEY is invalid. Please double-check that you have the correct token, or run `heroku login` without HEROKU_API_KEY set.')
               }
 
-              // Pause the active spinner (if any) before starting login
-              const authResult = await ux.action.pauseAsync(async () => {
-                try {
-                  if (!self.authPromise) self.authPromise = self.login()
-                  await self.authPromise
-                  return {}
-                } catch (error) {
-                  return {error}
-                }
+              // Pause the active action (if any) before starting login, which would otherwise
+              // overwrite it or garble output with any prompts login() shows.
+              await pauseExistingAction(async () => {
+                if (!self.authPromise) self.authPromise = self.login()
+                await self.authPromise
               })
-              if ('error' in authResult) throw authResult.error
 
               const retryAuth = await self.getAuth()
               opts.headers.authorization = `Bearer ${retryAuth}`
