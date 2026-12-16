@@ -89,6 +89,9 @@ function ensureCredentialSentryInitialized(): void {
         = scrubber.scrub(event as unknown as Record<string, unknown>).data
       return scrubbed as unknown as ErrorEvent
     },
+    // Reports only the credential errors captured here, with no process-wide
+    // error handlers or breadcrumbs.
+    defaultIntegrations: false,
     dsn: DSN,
     environment: isDev ? 'development' : 'production',
     // The machine's hostname often contains the user's name.

@@ -149,6 +149,26 @@ describe('cli-command-telemetry', function () {
       expect(initStub.firstCall.args[0]).to.include({includeServerName: false})
     })
 
+    it('does not install the Sentry default integrations in the host process', async function () {
+      delete process.env.CI
+      process.env.NODE_ENV = 'development'
+      delete process.env.IS_HEROKU_TEST_ENV
+      delete process.env.DISABLE_TELEMETRY
+      delete process.env.DO_NOT_TRACK
+
+      stub(credentialSentrySdk, 'getClient').returns()
+      const initStub = stub(credentialSentrySdk, 'init')
+      stub(credentialSentrySdk, 'captureException')
+      stub(credentialSentrySdk, 'flush').resolves(true)
+
+      await reportCredentialStoreError(new Error('x'), {
+        credentialStore: CredentialStore.WindowsCredentialManager,
+        operation: 'getAuth',
+      })
+
+      expect(initStub.firstCall.args[0]).to.include({defaultIntegrations: false})
+    })
+
     it('calls close on Sentry client after flush', async function () {
       delete process.env.CI
       process.env.NODE_ENV = 'development'
