@@ -293,6 +293,20 @@ describe('WindowsHandler', function () {
       expect(getAuthMessage()).to.equal('Failed to retrieve credential: Access denied')
     })
 
+    it('reports an access denial when the output also has a permission denial', function () {
+      execFileStub.throws(lookupError(1, 'Permission denied reading the vault; Access denied'))
+
+      expect(getAuthMessage()).to.equal('Failed to retrieve credential: Access denied')
+    })
+
+    it('does not take a denial phrase from inside a longer word', function () {
+      execFileStub.throws(lookupError(1, `NoAccess denied for ${ACCOUNT}; SubPermission deniedX`))
+
+      const message = getAuthMessage()
+      expect(message).to.equal('Failed to retrieve credential: PowerShell exited with code 1')
+      expectNoCommandText(message)
+    })
+
     it('reports any other failure by its exit code, without the command output', function () {
       execFileStub.throws(lookupError(1, `Unrelated failure for ${ACCOUNT}: element not found; token=${SECRET}`))
 
