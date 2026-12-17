@@ -1,4 +1,10 @@
-import {Scrubber} from '@heroku/js-blanket'
+import {
+  createKnownValuesRule,
+  CREDENTIAL_PATTERNS,
+  HOME_PATH_PATTERNS,
+  PII_PATTERNS,
+  Scrubber,
+} from '@heroku/js-blanket'
 import childProcess from 'node:child_process'
 import {dirname, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -9,6 +15,8 @@ const SEARCH_TIMEOUT_MS = 5000
 const SEARCH_MAX_BUFFER = 1024
 const LOOKUP_MAX_BUFFER = 1024 * 1024
 const SEARCH_HELPER_PATH = join(dirname(fileURLToPath(import.meta.url)), 'linux-keyring-search.mjs')
+// Shorter account names would match ordinary words in secret-tool's output.
+const MIN_SCRUBBED_VALUE_LENGTH = 4
 const CHILD_ENV_KEYS = [
   'PATH',
   'HOME',
@@ -36,12 +44,6 @@ export function createChildEnvironment(): NodeJS.ProcessEnv {
  * Uses D-Bus for metadata searches and secret-tool (libsecret) to retrieve and mutate secrets.
  */
 export class LinuxHandler {
-  private readonly scrubber = new Scrubber({
-    patterns: [
-      /\baccount\s+(?:"[^"]*"|[^\r\n]+)/g,  // Scrub account value
-    ],
-  })
-
   /**
    * Retrieves the authentication token from the Linux keyring.
    * @param account - The account login to use (e.g. 'test@example.com')
@@ -189,7 +191,7 @@ export class LinuxHandler {
       return accounts
     } catch (error) {
       const {message} = error as Error
-      throw new Error(`Failed to list accounts in Linux keyring: ${this.scrubError(message)}`)
+      throw new Error(`Failed to list accounts in Linux keyring: ${scrubError(message)}`)
     }
   }
 
@@ -209,7 +211,7 @@ export class LinuxHandler {
 
     if (spawnResult.error) {
       const {message} = spawnResult.error
-      throw new Error(`Failed to remove token from Linux keyring: ${this.scrubError(message)}`)
+      throw new Error(`Failed to remove token from Linux keyring: ${scrubError(message, [account])}`)
     }
 
     if (spawnResult.status === 0) {
@@ -223,7 +225,7 @@ export class LinuxHandler {
       return
     }
 
-    throw new Error(`Failed to remove token from Linux keyring: ${this.scrubError(stderr || `exit ${status}`)}`)
+    throw new Error(`Failed to remove token from Linux keyring: ${scrubError(stderr || `exit ${status}`, [account])}`)
   }
 
   /**
@@ -262,7 +264,7 @@ export class LinuxHandler {
       }
     } catch (error) {
       const {message} = error as Error
-      throw new Error(`Failed to store token in Linux keyring: ${this.scrubError(message)}`)
+      throw new Error(`Failed to store token in Linux keyring: ${scrubError(message, [auth.account, auth.token])}`)
     }
   }
 
@@ -282,15 +284,29 @@ export class LinuxHandler {
     const text = stderr.toLowerCase()
     return /no matching|could not find|not found|unknown attribute|does not exist|cannot remove/i.test(text)
   }
+}
 
-  /**
-   * Scrubs account names and passwords/tokens from error messages.
-   *
-   * @param message - The error message to scrub
-   * @returns The scrubbed error message with sensitive data replaced by "[SCRUBBED]"
-   */
-  private scrubError(message: string): string {
-    const result = this.scrubber.scrub({message})
-    return result.data.message
-  }
+/**
+ * Scrubs secret-tool's error text: the given account and token wherever they
+ * appear, and any other credentials, email addresses and home directory names.
+ * The whole text is replaced if it contains a value too short to replace
+ * without matching ordinary words.
+ * @param message - The error text to scrub
+ * @param values - The account, and token if any, used in the failed command
+ * @returns The scrubbed text, with each replacement written as "[SCRUBBED]"
+ */
+function scrubError(message: string, values: string[] = []): string {
+  const scrubber = new Scrubber({
+    patterns: [
+      createKnownValuesRule(values.filter(Boolean), {
+        caseInsensitive: true,
+        minLength: MIN_SCRUBBED_VALUE_LENGTH,
+        onShort: 'drop',
+      }),
+      ...CREDENTIAL_PATTERNS,
+      ...PII_PATTERNS,
+      ...HOME_PATH_PATTERNS,
+    ],
+  })
+  return scrubber.scrubText(message).text
 }

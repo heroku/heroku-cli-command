@@ -712,5 +712,40 @@ attribute.service = heroku-cli
         expect((error as Error).message).to.not.include('user@example.com')
       }
     })
+
+    it('should scrub the account and token wherever they appear, in any case', function () {
+      const token = ['tok', 'en', '8d2f', '4c19'].join('-')
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 1,
+        stderr: `could not store OPAQUE-LOGIN-7f3a; rejected ${token}`,
+      })
+
+      expect(() => handler.saveAuth({account: 'opaque-login-7f3a', service: 'heroku-cli', token}))
+        .to.throw(/^Failed to store token in Linux keyring: could not store \[SCRUBBED]; rejected \[SCRUBBED]$/)
+    })
+
+    it('should scrub credentials and home directory names in secret-tool output', function () {
+      const token = ['HRKU', 'AAbbCC11-dd22_EE33ffGG44hh55II66jj77KK88'].join('-')
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 1,
+        stderr: `Authorization: Bearer ${token} refused; see /home/jdoe/.local/share/keyrings`,
+      })
+
+      expect(() => handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token: 'mytoken'}))
+        .to.throw(/^Failed to store token in Linux keyring: Authorization: Bearer \[SCRUBBED] refused; see \/home\/\[SCRUBBED]\/\.local\/share\/keyrings$/)
+    })
+
+    it('should replace the whole message when it contains an account too short to replace', function () {
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 1,
+        stderr: 'no keyring for account abc',
+      })
+
+      expect(() => handler.saveAuth({account: 'abc', service: 'heroku-cli', token: 'mytoken'}))
+        .to.throw(/^Failed to store token in Linux keyring: \[SCRUBBED]$/)
+    })
   })
 })
