@@ -564,7 +564,7 @@ attribute.service = heroku-cli
       expect(() => handler.listAccounts('heroku-cli')).to.throw(/^Failed to list accounts in Linux keyring: \[SCRUBBED]$/)
     })
 
-    it('should replace the whole message when the failed search lists more accounts than js-blanket can search for', function () {
+    it('should scrub every account when the failed search lists more than 1,000', function () {
       const lines = Array.from({length: 1001}, (_, i) => `attribute.account = opaque-login-${i}`)
       spawnSyncStub.returns({
         error: undefined,
@@ -572,7 +572,9 @@ attribute.service = heroku-cli
         stderr: [...lines, 'Cannot get secret of a locked object'].join('\n'),
       })
 
-      expect(() => handler.listAccounts('heroku-cli')).to.throw(/^Failed to list accounts in Linux keyring: \[SCRUBBED]$/)
+      const scrubbed = Array.from({length: 1001}, () => 'attribute.account = [SCRUBBED]')
+      const message = [...scrubbed, 'Cannot get secret of a locked object'].join('\n')
+      expect(() => handler.listAccounts('heroku-cli')).to.throw(`Failed to list accounts in Linux keyring: ${message}`)
     })
   })
 
@@ -832,7 +834,7 @@ attribute.service = heroku-cli
         .to.throw(/^Failed to store token in Linux keyring: \[SCRUBBED]$/)
     })
 
-    it('should replace the whole message when the token is too long for js-blanket to search for', function () {
+    it('should scrub a token longer than 16,384 characters', function () {
       const token = 'x'.repeat(16_385)
       spawnSyncStub.returns({
         error: undefined,
@@ -841,7 +843,7 @@ attribute.service = heroku-cli
       })
 
       expect(() => handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token}))
-        .to.throw(/^Failed to store token in Linux keyring: \[SCRUBBED]$/)
+        .to.throw(/^Failed to store token in Linux keyring: rejected \[SCRUBBED]$/)
     })
   })
 })

@@ -300,8 +300,7 @@ function parseAccounts(stderr: string): string[] {
  * Scrubs secret-tool's error text: the given accounts and token wherever they
  * appear, and any other credentials, email addresses and home directory names.
  * The whole text is replaced if it contains a value too short to replace
- * without matching ordinary words, or if js-blanket can't scrub it (for
- * example, a value too long to search for).
+ * without matching ordinary words, or if js-blanket throws.
  * @param message - The error text to scrub
  * @param values - The accounts, and token if any, from the failed command
  * @returns The scrubbed text, with each replacement written as "[SCRUBBED]"
