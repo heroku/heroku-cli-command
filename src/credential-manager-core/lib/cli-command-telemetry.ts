@@ -4,6 +4,7 @@ import {
   CREDENTIAL_PATTERNS,
   GDPR_FIELDS,
   HEROKU_FIELDS,
+  HOME_PATH_PATTERNS,
   PCI_FIELDS,
   PII_PATTERNS,
   Scrubber,
@@ -20,9 +21,10 @@ const DSN
 
 // Credential patterns run before the PII patterns, so a URL's username and
 // password are replaced together before the email pattern can match part of them.
+// The home path patterns replace the user name in paths in error text and stack frames.
 const scrubber = new Scrubber({
   fields: [...HEROKU_FIELDS, ...GDPR_FIELDS, ...PCI_FIELDS],
-  patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS],
+  patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS, ...HOME_PATH_PATTERNS],
 })
 
 /** Indirection so tests can `sinon.stub` without stubbing the ESM `@sentry/node` namespace. */
