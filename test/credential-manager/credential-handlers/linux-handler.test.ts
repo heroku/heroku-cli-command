@@ -534,6 +534,46 @@ attribute.service = heroku-cli
       })
       expect(() => handler.listAccounts('heroku-cli')).to.throw('Failed to list accounts in Linux keyring: ENOENT: secret-tool command not found')
     })
+
+    it('should scrub the accounts it lists, credentials and home directory names when the search fails', function () {
+      const token = ['HRKU', 'AAbbCC11-dd22_EE33ffGG44hh55II66jj77KK88'].join('-')
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 1,
+        stderr: [
+          'attribute.account = opaque-login-7f3a',
+          'attribute.service = heroku-cli',
+          `Authorization: Bearer ${token} refused for OPAQUE-LOGIN-7F3A; see /home/jdoe/.local/share/keyrings`,
+        ].join('\n'),
+      })
+
+      expect(() => handler.listAccounts('heroku-cli')).to.throw([
+        'Failed to list accounts in Linux keyring: attribute.account = [SCRUBBED]',
+        'attribute.service = heroku-cli',
+        'Authorization: Bearer [SCRUBBED] refused for [SCRUBBED]; see /home/[SCRUBBED]/.local/share/keyrings',
+      ].join('\n'))
+    })
+
+    it('should replace the whole message when the failed search lists an account too short to replace', function () {
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 1,
+        stderr: 'attribute.account = abc\nattribute.account = opaque-login-7f3a\nCannot get secret of a locked object',
+      })
+
+      expect(() => handler.listAccounts('heroku-cli')).to.throw(/^Failed to list accounts in Linux keyring: \[SCRUBBED]$/)
+    })
+
+    it('should replace the whole message when the failed search lists more accounts than js-blanket can search for', function () {
+      const lines = Array.from({length: 1001}, (_, i) => `attribute.account = opaque-login-${i}`)
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 1,
+        stderr: [...lines, 'Cannot get secret of a locked object'].join('\n'),
+      })
+
+      expect(() => handler.listAccounts('heroku-cli')).to.throw(/^Failed to list accounts in Linux keyring: \[SCRUBBED]$/)
+    })
   })
 
   describe('removeAuth', function () {
@@ -584,6 +624,50 @@ attribute.service = heroku-cli
         expect((error as Error).message).to.include('[SCRUBBED]')
         expect((error as Error).message).to.not.include('user@example.com')
       }
+    })
+
+    it('should scrub an account that is not an email address, in any case', function () {
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 2,
+        stderr: 'secret-tool: cannot clear the item for OPAQUE-Login-7F3A: object is locked',
+      })
+
+      expect(() => handler.removeAuth('opaque-login-7f3a', 'heroku-cli'))
+        .to.throw(/^Failed to remove token from Linux keyring: secret-tool: cannot clear the item for \[SCRUBBED]: object is locked$/)
+    })
+
+    it('should scrub a four-character account without replacing the rest of the message', function () {
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 2,
+        stderr: 'cannot clear abcd: object is locked',
+      })
+
+      expect(() => handler.removeAuth('abcd', 'heroku-cli'))
+        .to.throw(/^Failed to remove token from Linux keyring: cannot clear \[SCRUBBED]: object is locked$/)
+    })
+
+    it('should scrub email addresses other than the account', function () {
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 2,
+        stderr: 'object is locked; ask admin@example.org to unlock it',
+      })
+
+      expect(() => handler.removeAuth('opaque-login-7f3a', 'heroku-cli'))
+        .to.throw(/^Failed to remove token from Linux keyring: object is locked; ask \[SCRUBBED] to unlock it$/)
+    })
+
+    it('should scrub the account from a system error', function () {
+      spawnSyncStub.returns({
+        error: new Error('spawnSync secret-tool EACCES for opaque-login-7f3a'),
+        status: null,
+        stderr: '',
+      })
+
+      expect(() => handler.removeAuth('opaque-login-7f3a', 'heroku-cli'))
+        .to.throw(/^Failed to remove token from Linux keyring: spawnSync secret-tool EACCES for \[SCRUBBED]$/)
     })
 
     it('should return when secret-tool exits 1 with empty stderr', function () {
@@ -745,6 +829,18 @@ attribute.service = heroku-cli
       })
 
       expect(() => handler.saveAuth({account: 'abc', service: 'heroku-cli', token: 'mytoken'}))
+        .to.throw(/^Failed to store token in Linux keyring: \[SCRUBBED]$/)
+    })
+
+    it('should replace the whole message when the token is too long for js-blanket to search for', function () {
+      const token = 'x'.repeat(16_385)
+      spawnSyncStub.returns({
+        error: undefined,
+        status: 1,
+        stderr: `rejected ${token}`,
+      })
+
+      expect(() => handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token}))
         .to.throw(/^Failed to store token in Linux keyring: \[SCRUBBED]$/)
     })
   })
