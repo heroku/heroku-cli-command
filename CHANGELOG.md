@@ -10,6 +10,15 @@ With this major version release we will be improving the security by storing aut
 
 * remove dual write for credential storage ([#389](https://github.com/heroku/heroku-cli-command/issues/389)) ([e50b5be](https://github.com/heroku/heroku-cli-command/commit/e50b5be106f7997d85f7a5a53ff06ff1eadecb9c))
 
+## [13.2.9](https://github.com/heroku/heroku-cli-command/compare/command-v13.2.8...command-v13.2.9) (2026-12-18)
+
+
+### Bug Fixes
+
+* keep credential values out of shells and command lines, hide PowerShell windows, list hex-encoded macOS accounts, and honor telemetry opt-outs ([#480](https://github.com/heroku/heroku-cli-command/issues/480)) ([07a9d3e](https://github.com/heroku/heroku-cli-command/commit/07a9d3e88c2c8ec88e094dc4982c2a4860726655))
+* pause async on 401 login retry ([#481](https://github.com/heroku/heroku-cli-command/issues/481)) ([7c250ab](https://github.com/heroku/heroku-cli-command/commit/7c250ab720aada790f1fd929374b363c1677d662))
+* replace the credential handlers' own scrubbing with js-blanket 1.7.0 ([#484](https://github.com/heroku/heroku-cli-command/issues/484)) ([1d4894f](https://github.com/heroku/heroku-cli-command/commit/1d4894f6892efc49898f3c5f64173235532c58b1))
+
 ## [13.2.8](https://github.com/heroku/heroku-cli-command/compare/command-v13.2.7...command-v13.2.8) (2026-12-10)
 
 
