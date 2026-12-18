@@ -1,4 +1,10 @@
-import {Scrubber} from '@heroku/js-blanket'
+import {
+  createKnownValuesRule,
+  CREDENTIAL_PATTERNS,
+  HOME_PATH_PATTERNS,
+  PII_PATTERNS,
+  Scrubber,
+} from '@heroku/js-blanket'
 import childProcess from 'node:child_process'
 import {dirname, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -9,6 +15,8 @@ const SEARCH_TIMEOUT_MS = 5000
 const SEARCH_MAX_BUFFER = 1024
 const LOOKUP_MAX_BUFFER = 1024 * 1024
 const SEARCH_HELPER_PATH = join(dirname(fileURLToPath(import.meta.url)), 'linux-keyring-search.mjs')
+// A shorter account name or token would match ordinary words in secret-tool's output.
+const MIN_SCRUBBED_VALUE_LENGTH = 4
 const CHILD_ENV_KEYS = [
   'PATH',
   'HOME',
@@ -36,12 +44,6 @@ export function createChildEnvironment(): NodeJS.ProcessEnv {
  * Uses D-Bus for metadata searches and secret-tool (libsecret) to retrieve and mutate secrets.
  */
 export class LinuxHandler {
-  private readonly scrubber = new Scrubber({
-    patterns: [
-      /\baccount\s+(?:"[^"]*"|[^\r\n]+)/g,  // Scrub account value
-    ],
-  })
-
   /**
    * Retrieves the authentication token from the Linux keyring.
    * @param account - The account login to use (e.g. 'test@example.com')
@@ -151,6 +153,8 @@ export class LinuxHandler {
    * @throws Error if the search operation fails
    */
   public listAccounts(service: string): string[] {
+    let accounts: string[] = []
+
     try {
       const spawnResult = childProcess.spawnSync(
         'secret-tool',
@@ -162,34 +166,19 @@ export class LinuxHandler {
         throw spawnResult.error
       }
 
+      // Parsed before the exit status is checked, so a failure's error text
+      // can be scrubbed of any accounts it lists.
+      accounts = parseAccounts(spawnResult.stderr ?? '')
+
       if (spawnResult.status !== 0) {
         const stderr = spawnResult.stderr || 'Unknown error'
         throw new Error(stderr)
       }
 
-      /*
-       * Expected output format:
-       * stdout: label, secret, created, modified, schema lines
-       * stderr: attribute.service / attribute.account lines
-       */
-
-      const accounts: string[] = []
-      const lines = (spawnResult.stderr ?? '').split('\n')
-
-      for (const line of lines) {
-        const match = line.trim().match(/^attribute\.account\s*=\s*(.+)$/)
-        if (match) {
-          const account = match[1].trim()
-          if (account) {
-            accounts.push(account)
-          }
-        }
-      }
-
       return accounts
     } catch (error) {
       const {message} = error as Error
-      throw new Error(`Failed to list accounts in Linux keyring: ${this.scrubError(message)}`)
+      throw new Error(`Failed to list accounts in Linux keyring: ${scrubError(message, accounts)}`)
     }
   }
 
@@ -209,7 +198,7 @@ export class LinuxHandler {
 
     if (spawnResult.error) {
       const {message} = spawnResult.error
-      throw new Error(`Failed to remove token from Linux keyring: ${this.scrubError(message)}`)
+      throw new Error(`Failed to remove token from Linux keyring: ${scrubError(message, [account])}`)
     }
 
     if (spawnResult.status === 0) {
@@ -223,7 +212,7 @@ export class LinuxHandler {
       return
     }
 
-    throw new Error(`Failed to remove token from Linux keyring: ${this.scrubError(stderr || `exit ${status}`)}`)
+    throw new Error(`Failed to remove token from Linux keyring: ${scrubError(stderr || `exit ${status}`, [account])}`)
   }
 
   /**
@@ -262,7 +251,7 @@ export class LinuxHandler {
       }
     } catch (error) {
       const {message} = error as Error
-      throw new Error(`Failed to store token in Linux keyring: ${this.scrubError(message)}`)
+      throw new Error(`Failed to store token in Linux keyring: ${scrubError(message, [auth.account, auth.token])}`)
     }
   }
 
@@ -282,15 +271,56 @@ export class LinuxHandler {
     const text = stderr.toLowerCase()
     return /no matching|could not find|not found|unknown attribute|does not exist|cannot remove/i.test(text)
   }
+}
 
-  /**
-   * Scrubs account names and passwords/tokens from error messages.
-   *
-   * @param message - The error message to scrub
-   * @returns The scrubbed error message with sensitive data replaced by "[SCRUBBED]"
-   */
-  private scrubError(message: string): string {
-    const result = this.scrubber.scrub({message})
-    return result.data.message
+/**
+ * Reads the account names from secret-tool search's stderr, which lists each
+ * item's attributes as `attribute.<name> = <value>` lines (stdout holds the
+ * label, secret and dates).
+ * @param stderr - secret-tool search's stderr
+ * @returns The account names, in the order listed
+ */
+function parseAccounts(stderr: string): string[] {
+  const accounts: string[] = []
+
+  for (const line of stderr.split('\n')) {
+    const match = line.trim().match(/^attribute\.account\s*=\s*(.+)$/)
+    if (match) {
+      const account = match[1].trim()
+      if (account) {
+        accounts.push(account)
+      }
+    }
+  }
+
+  return accounts
+}
+
+/**
+ * Scrubs secret-tool's error text: the given accounts and token wherever they
+ * appear, and any other credentials, email addresses and home directory names.
+ * The whole text is replaced if it contains a value too short to replace
+ * without matching ordinary words, or if js-blanket throws.
+ * @param message - The error text to scrub
+ * @param values - The accounts, and token if any, from the failed command
+ * @returns The scrubbed text, with each replacement written as "[SCRUBBED]"
+ */
+function scrubError(message: string, values: string[] = []): string {
+  try {
+    const scrubber = new Scrubber({
+      patterns: [
+        createKnownValuesRule(values.filter(Boolean), {
+          caseInsensitive: true,
+          minLength: MIN_SCRUBBED_VALUE_LENGTH,
+          onShort: 'drop',
+        }),
+        ...CREDENTIAL_PATTERNS,
+        ...PII_PATTERNS,
+        ...HOME_PATH_PATTERNS,
+      ],
+    })
+    return scrubber.scrubText(message).text
+  } catch {
+    return '[SCRUBBED]'
   }
 }

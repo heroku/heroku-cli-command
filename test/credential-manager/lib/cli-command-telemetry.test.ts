@@ -212,6 +212,35 @@ describe('cli-command-telemetry', function () {
         expect(event.exception.values[0].value).to.equal('Failed: postgres://[SCRUBBED]@db.example.com/d (Authorization: Bearer [SCRUBBED]), contact [SCRUBBED]')
       })
 
+      it('removes the user name from home directory paths in error text and stack frames', async function () {
+        const scrub = await beforeSend()
+
+        const event = await scrub({
+          exception: {
+            values: [{
+              stacktrace: {
+                frames: [
+                  {abs_path: '/Users/jdoe/proj/node_modules/x/index.js', filename: '/Users/jdoe/proj/node_modules/x/index.js'},
+                  {abs_path: '/home/jdoe/proj/index.js'},
+                  {abs_path: String.raw`C:\Users\Jane Doe\AppData\Roaming\npm\node_modules\x\index.js`},
+                ],
+              },
+              type: 'Error',
+              value: "ENOENT: no such file or directory, open '/Users/jdoe/.netrc'",
+            }],
+          },
+          type: undefined,
+        }, {}) as {exception: {values: Array<{stacktrace: {frames: Array<Record<string, string>>}; value: string}>}}
+
+        const [value] = event.exception.values
+        expect(value.value).to.equal("ENOENT: no such file or directory, open '/Users/[SCRUBBED]/.netrc'")
+        expect(value.stacktrace.frames).to.deep.equal([
+          {abs_path: '/Users/[SCRUBBED]/proj/node_modules/x/index.js', filename: '/Users/[SCRUBBED]/proj/node_modules/x/index.js'},
+          {abs_path: '/home/[SCRUBBED]/proj/index.js'},
+          {abs_path: String.raw`C:\Users\[SCRUBBED]\AppData\Roaming\npm\node_modules\x\index.js`},
+        ])
+      })
+
       it('leaves ordinary error text, the error type and tags alone', async function () {
         const scrub = await beforeSend()
         const message = 'Failed to retrieve token from macOS Keychain: security exited with code 44'

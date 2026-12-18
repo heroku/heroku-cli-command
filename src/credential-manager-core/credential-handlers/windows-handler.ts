@@ -4,16 +4,9 @@ import path from 'node:path'
 import {KeychainAuthEntry} from '../lib/types.js'
 
 const MISSING_CREDENTIAL_EXIT_CODE = 44
-const DIAGNOSTIC_REDACTION = '[SCRUBBED]'
-const MIN_REDACTABLE_IDENTIFIER_LENGTH = 4
 const GET_AUTH_ERROR_PREFIX = 'Failed to retrieve credential'
 const POWERSHELL_TIMEOUT_MS = 30_000
 const NUL_VALUE_MESSAGE = 'Credential values must not contain NUL characters'
-
-interface RedactedDiagnostic {
-  ambiguous: boolean
-  message: string
-}
 
 const SERVICE_VARIABLE = 'HEROKU_CREDENTIAL_SERVICE'
 const ACCOUNT_VARIABLE = 'HEROKU_CREDENTIAL_ACCOUNT'
@@ -166,6 +159,19 @@ function describeFailure(error: unknown): string {
   return code ? `PowerShell could not be started (${code})` : 'PowerShell could not be run'
 }
 
+/**
+ * Describes a failed token lookup. PowerShell's error text can contain the
+ * account, service and other command output, so only an access or permission
+ * denial is taken from it; anything else is described by describeFailure.
+ */
+function describeGetAuthFailure(error: unknown): string {
+  const {message, stderr} = error as Error & {stderr?: Buffer | string}
+  const output = [message, stderr?.toString()].filter(Boolean).join('\n')
+  if (/\baccess denied\b/i.test(output)) return 'Access denied'
+  if (/\bpermission denied\b/i.test(output)) return 'Permission denied'
+  return describeFailure(error)
+}
+
 function isMissingCredential(error: unknown): boolean {
   return (error as {status?: number}).status === MISSING_CREDENTIAL_EXIT_CODE
 }
@@ -199,29 +205,23 @@ export class WindowsHandler {
    * @throws Error if retrieval fails.
    */
   public getAuthIfAvailable(account: string, service: string): string | undefined {
+    let output: string
     try {
-      const output = runPowerShell(GET_AUTH_SCRIPT, {account, service}, 'pipe')
-      const token = output.trim()
-
-      if (!token) {
-        throw new Error('Token not found')
-      }
-
-      return token
+      output = runPowerShell(GET_AUTH_SCRIPT, {account, service}, 'pipe')
     } catch (error) {
       if (isMissingCredential(error)) {
         return undefined
       }
 
-      const execError = error as Error & {stderr?: Buffer | string}
-      const message = [execError.message, execError.stderr?.toString()].filter(Boolean).join('\n')
-      const identifiers = [account, service].filter(Boolean)
-      const redacted = this.redactDiagnostic(message, identifiers)
-      const safeDiagnostic = redacted.ambiguous ? '' : this.getSafeDiagnostic(redacted.message)
-      throw new Error(redacted.ambiguous
-        ? this.getSafeFallbackMessage(identifiers)
-        : this.getFailureMessage(safeDiagnostic, identifiers))
+      throw new Error(`${GET_AUTH_ERROR_PREFIX}: ${describeGetAuthFailure(error)}`)
     }
+
+    const token = output.trim()
+    if (!token) {
+      throw new Error(`${GET_AUTH_ERROR_PREFIX}: Token not found`)
+    }
+
+    return token
   }
 
   /**
@@ -292,110 +292,5 @@ export class WindowsHandler {
     } catch (error) {
       throw new Error(`Failed to store token in Windows Credential Manager: ${describeFailure(error)}`)
     }
-  }
-
-  private containsIdentifier(message: string, identifiers: string[]): boolean {
-    const normalizedMessage = message.toLowerCase()
-    return identifiers.some(identifier => {
-      if (identifier.length < MIN_REDACTABLE_IDENTIFIER_LENGTH) {
-        // Short identifiers are meaningful only as standalone tokens; substring checks
-        // would make ordinary words collide with values such as "o" or "t".
-        const escapedIdentifier = identifier.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
-        return new RegExp(`(^|[^A-Za-z0-9_])${escapedIdentifier}($|[^A-Za-z0-9_])`, 'i').test(message)
-      }
-
-      return normalizedMessage.includes(identifier.toLowerCase())
-    })
-  }
-
-  private getFailureMessage(detail: string, identifiers: string[]): string {
-    const message = `${GET_AUTH_ERROR_PREFIX}${detail ? `: ${detail}` : ''}`
-    return this.containsIdentifier(message, identifiers)
-      ? this.getSafeFallbackMessage(identifiers)
-      : message
-  }
-
-  /**
-   * Keeps only known-safe diagnostic text; arbitrary command output may contain other secrets.
-   */
-  private getSafeDiagnostic(message: string): string {
-    const safeParts: string[] = []
-
-    if (/\baccess denied\b/i.test(message)) safeParts.push('Access denied')
-    else if (/\bpermission denied\b/i.test(message)) safeParts.push('Permission denied')
-    else if (/^Token not found$/i.test(message.trim())) safeParts.push('Token not found')
-
-    return safeParts.join(' ')
-  }
-
-  private getSafeFallbackMessage(identifiers: string[]): string {
-    const candidates = [
-      GET_AUTH_ERROR_PREFIX,
-      'Credential lookup failed',
-      'Authentication lookup failed',
-      'Lookup did not work',
-      'Action did not work',
-      'Request could not be completed',
-      'Credential retrieval failed',
-      'Unable to retrieve credential',
-      'Authentication request failed',
-      'Authentication problem',
-      'Token unavailable',
-      'No token available',
-      'The request failed',
-      'A problem occurred',
-      'The operation failed',
-      'Unable to continue',
-      'No result available',
-      'Something went wrong',
-      'Please try again',
-      'Oops',
-      'Try',
-    ]
-    // Fixed prefixes and even short identifiers can collide with otherwise safe wording.
-    // Check every candidate against every nonempty identifier before returning it. Short
-    // identifiers use whole-token matching so incidental letters in useful wording are safe.
-    const candidate = candidates.find(message => message.trim().length > 0
-      && !message.endsWith(':')
-      && !/^[\p{P}\p{S}\s]+$/u.test(message)
-      && !this.containsIdentifier(message, identifiers))
-    // Never include runtime values in the final fallback; this fixed text keeps the error useful
-    // even if unusual identifiers collide with every candidate above.
-    return (candidate ?? 'Credential retrieval could not be completed').replace(/:+$/, '')
-  }
-
-  /**
-   * Removes runtime identifiers from command diagnostics without reprocessing replacement text.
-   * If an identifier is too short to redact without damaging ordinary diagnostics, omit the
-   * diagnostics rather than risk leaking it.
-   */
-  private redactDiagnostic(message: string, identifiers: string[]): RedactedDiagnostic {
-    const values = [...new Set(identifiers.filter(Boolean))]
-    if (values.some(value => value.length < MIN_REDACTABLE_IDENTIFIER_LENGTH)) {
-      return {ambiguous: true, message: ''}
-    }
-
-    if (values.length === 0) return {ambiguous: false, message}
-
-    const escapedValues = values
-      .sort((a, b) => b.length - a.length)
-      .map(value => value.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
-    const identifierPattern = new RegExp(escapedValues.join('|'), 'gi')
-    let ambiguousMatch = false
-    const redactedMessage = message.replaceAll(identifierPattern, (match, offset: number) => {
-      const precedingCharacter = message[offset - 1]
-      const followingCharacter = message[offset + match.length]
-      const hasAmbiguousLeftBoundary = /[A-Za-z0-9_]/.test(match[0] ?? '')
-        && /[A-Za-z0-9_]/.test(precedingCharacter ?? '')
-      const hasAmbiguousRightBoundary = /[A-Za-z0-9_]/.test(match.at(-1) ?? '')
-        && /[A-Za-z0-9_]/.test(followingCharacter ?? '')
-      if (hasAmbiguousLeftBoundary || hasAmbiguousRightBoundary) {
-        ambiguousMatch = true
-      }
-
-      return DIAGNOSTIC_REDACTION
-    })
-
-    return {ambiguous: ambiguousMatch, message: redactedMessage}
   }
 }

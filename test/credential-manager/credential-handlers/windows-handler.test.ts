@@ -115,7 +115,8 @@ describe('WindowsHandler', function () {
         .to.throw('Failed to remove token from Windows Credential Manager: Credential values must not contain NUL characters')
       expect(() => handler.saveAuth({account: 'test@example.com', service: 'heroku-cli', token: 'tok\0en'}))
         .to.throw('Failed to store token in Windows Credential Manager: Credential values must not contain NUL characters')
-      expect(() => handler.getAuth('a\0b@example.com', 'heroku-cli')).to.throw(/^Failed to retrieve credential$/)
+      expect(() => handler.getAuth('a\0b@example.com', 'heroku-cli'))
+        .to.throw('Failed to retrieve credential: Credential values must not contain NUL characters')
       expect(execFileStub.called).to.equal(false)
     })
 
@@ -242,240 +243,91 @@ describe('WindowsHandler', function () {
   })
 
   describe('getAuth diagnostics', function () {
-    it('should throw an error when retrieval fails', function () {
-      execFileStub.throws(new Error('Access denied'))
-      expect(() => handler.getAuth('test@example.com', 'heroku-cli'))
-        .to.throw('Failed to retrieve credential: Access denied')
-    })
-
-    it('should omit untrusted details from unrelated errors containing missing-credential phrases', function () {
-      const err = new Error('Unrelated PowerShell failure: element not found; diagnostic code 0x80070490')
-      execFileStub.throws(err)
-
-      let thrown: unknown
-      try {
-        handler.getAuth('test@example.com', 'heroku-cli')
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      expect((thrown as Error).message).to.equal('Failed to retrieve credential')
-      expect((thrown as Error).message).to.not.match(/:$/)
-    })
-
-    it('should retain only safe diagnostics from retrieval failures reported on stderr', function () {
-      const err = Object.assign(new Error('Command failed: Retrieve("heroku-cli", "test@example.com")'), {
-        stderr: Buffer.from('Access denied retrieving Retrieve("heroku-cli", "test@example.com")'),
+    // An exec error for a failed lookup whose message and stderr echo the account,
+    // the service and another secret.
+    function lookupError(status: number, stderr: string): Error {
+      return Object.assign(new Error(`Command failed: Retrieve("${SERVICE}", "${ACCOUNT}")`), {
+        status,
+        stderr: Buffer.from(stderr),
       })
-      execFileStub.throws(err)
+    }
 
-      let thrown: unknown
-      try {
-        handler.getAuth('test@example.com', 'heroku-cli')
-      } catch (error) {
-        thrown = error
-      }
+    const ACCOUNT = 'opaque-account-7f3a@example.com'
+    const SERVICE = 'opaque-service-9c2b'
+    const SECRET = ['untrusted', 'secret', '5d11'].join('-')
 
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.equal('Failed to retrieve credential: Access denied')
-      expect(message).to.include('Access denied')
-      expect(message).to.not.include('[SCRUBBED]')
-      expect(message).to.not.include('test@example.com')
-      expect(message).to.not.include('heroku-cli')
-    })
-
-    it('should redact unquoted account and service values from the combined error message', function () {
-      const account = 'opaque-account-7f3a'
-      const service = 'opaque-service-9c2b'
-      const err = Object.assign(new Error(`Command failed for ${account}`), {
-        stderr: Buffer.from(`Credential lookup failed for ${account} on ${service}: token=untrusted-secret-5d11; Access denied`),
-      })
-      execFileStub.throws(err)
-
-      let thrown: unknown
+    function getAuthMessage(account = ACCOUNT, service = SERVICE): string {
       try {
         handler.getAuth(account, service)
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.equal('Failed to retrieve credential: Access denied')
-      expect(message).to.not.include('[SCRUBBED]')
-      expect(message).to.not.include(account)
-      expect(message).to.not.include(service)
-      expect(message).to.not.include('untrusted-secret-5d11')
-    })
-
-    it('should preserve useful error text when account and service are empty', function () {
-      execFileStub.throws(new Error('Access denied'))
-
-      expect(() => handler.getAuth('', '')).to.throw('Failed to retrieve credential: Access denied')
-    })
-
-    it('should retain the safe prefix for ordinary failures', function () {
-      execFileStub.throws(new Error('Access denied'))
-
-      let thrown: unknown
-      try {
-        handler.getAuth('account-1234', 'Windows')
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.equal('Failed to retrieve credential: Access denied')
-      expect(message).to.not.include('Windows')
-    })
-
-    it('should use a meaningful fallback for short identifiers without substring collisions', function () {
-      execFileStub.throws(new Error('Access denied'))
-
-      let thrown: unknown
-      try {
-        handler.getAuth('e', 'heroku-cli')
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.not.match(/:$/)
-      expect(message).to.not.match(/(^|[^A-Za-z0-9_])e($|[^A-Za-z0-9_])/i)
-      expect(message).to.match(/[a-z]/i)
-    })
-
-    it('should not empty the fallback when one-character identifiers occur inside ordinary words', function () {
-      execFileStub.throws(new Error('Access denied'))
-
-      let thrown: unknown
-      try {
-        handler.getAuth('o', 't')
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.not.match(/:$/)
-      expect(message).to.match(/[a-z]/i)
-      expect(message).to.not.match(/(^|[^A-Za-z0-9_])o($|[^A-Za-z0-9_])/i)
-      expect(message).to.not.match(/(^|[^A-Za-z0-9_])t($|[^A-Za-z0-9_])/i)
-    })
-
-    it('should check the composed fixed prefix for exact runtime identifiers', function () {
-      execFileStub.throws(new Error('Access denied'))
-
-      let thrown: unknown
-      try {
-        handler.getAuth('account-1234', 'credential')
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.equal('Authentication lookup failed')
-      expect(message).to.not.equal('')
-      expect(message).to.not.include('credential')
-    })
-
-    it('should omit the marker when the account value collides with the redaction marker', function () {
-      const account = '[SCRUBBED]'
-      execFileStub.throws(new Error(`Credential lookup failed for ${account}: Access denied`))
-
-      let thrown: unknown
-      try {
-        handler.getAuth(account, 'heroku-cli')
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.equal('Failed to retrieve credential: Access denied')
-      expect(message).to.not.include(account)
-    })
-
-    it('should not treat an arbitrary scrub marker as evidence of redaction', function () {
-      const secret = 'customer@example.com'
-      const token = 'untrusted-secret-72fd'
-      const err = Object.assign(new Error('PowerShell command failed'), {
-        stderr: Buffer.from(`[SCRUBBED] ${secret} token=${token}`),
-      })
-      execFileStub.throws(err)
-
-      let thrown: unknown
-      try {
-        handler.getAuth(secret, 'heroku-cli')
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.equal('Failed to retrieve credential')
-      expect(message).to.not.match(/:$/)
-      expect(message).to.not.include(secret)
-      expect(message).to.not.include(token)
-      expect(message).to.not.include('[SCRUBBED]')
-    })
-
-    it('should check identifiers case-insensitively when composing fallback diagnostics', function () {
-      execFileStub.throws(new Error('Access denied'))
-
-      let thrown: unknown
-      try {
-        handler.getAuth('account-1234', 'CREDENTIAL')
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.equal('Authentication lookup failed')
-      expect(message.toLowerCase()).to.not.include('credential')
-      expect(message).to.not.match(/:$/)
-    })
-
-    it('should redact account and service identifiers case-insensitively', function () {
-      const account = 'opaque-account-7f3a'
-      const service = 'opaque-service-9c2b'
-      execFileStub.throws(new Error(`ACCESS DENIED for ${account.toUpperCase()} on ${service.toUpperCase()}`))
-
-      let thrown: unknown
-      try {
-        handler.getAuth(account, service)
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.be.instanceOf(Error)
-      const {message} = thrown as Error
-      expect(message).to.equal('Failed to retrieve credential: Access denied')
-      expect(message.toLowerCase()).to.not.include(account.toLowerCase())
-      expect(message.toLowerCase()).to.not.include(service.toLowerCase())
-      expect(message).to.not.match(/:$/)
-    })
-
-    it('should scrub sensitive data from error messages', function () {
-      const err = new Error('Command failed: $vault.Retrieve("heroku-cli", "test@example.com")')
-      execFileStub.throws(err)
-
-      try {
-        handler.getAuth('test@example.com', 'heroku-cli')
-        expect.fail('Should have thrown an error')
       } catch (error) {
         expect(error).to.be.instanceOf(Error)
-        expect((error as Error).message).to.equal('Failed to retrieve credential')
-        expect((error as Error).message).to.not.match(/:$/)
-        expect((error as Error).message).to.not.include('[SCRUBBED]')
-        expect((error as Error).message).to.not.include('test@example.com')
-        expect((error as Error).message).to.not.include('heroku-cli')
+        return (error as Error).message
+      }
+
+      return expect.fail('getAuth should have thrown')
+    }
+
+    function expectNoCommandText(message: string): void {
+      for (const value of [ACCOUNT, SERVICE, SECRET, 'Retrieve(', 'Command failed']) {
+        expect(message.toLowerCase()).to.not.include(value.toLowerCase())
+      }
+    }
+
+    for (const [phrase, stderr] of [
+      ['Access denied', `Credential lookup failed for ${ACCOUNT} on ${SERVICE}: token=${SECRET}; Access denied`],
+      ['Access denied', `ACCESS DENIED for ${ACCOUNT.toUpperCase()} on ${SERVICE.toUpperCase()}`],
+      ['Permission denied', `Permission denied reading ${SERVICE} for ${ACCOUNT}`],
+    ]) {
+      it(`keeps only "${phrase}" from ${JSON.stringify(stderr)}`, function () {
+        execFileStub.throws(lookupError(1, stderr))
+
+        const message = getAuthMessage()
+        expect(message).to.equal(`Failed to retrieve credential: ${phrase}`)
+        expectNoCommandText(message)
+      })
+    }
+
+    it('reports a denial in the error message itself', function () {
+      execFileStub.throws(new Error('Access denied'))
+
+      expect(getAuthMessage()).to.equal('Failed to retrieve credential: Access denied')
+    })
+
+    it('reports an access denial when the output also has a permission denial', function () {
+      execFileStub.throws(lookupError(1, 'Permission denied reading the vault; Access denied'))
+
+      expect(getAuthMessage()).to.equal('Failed to retrieve credential: Access denied')
+    })
+
+    it('does not take a denial phrase from inside a longer word', function () {
+      execFileStub.throws(lookupError(1, `NoAccess denied for ${ACCOUNT}; SubPermission deniedX`))
+
+      const message = getAuthMessage()
+      expect(message).to.equal('Failed to retrieve credential: PowerShell exited with code 1')
+      expectNoCommandText(message)
+    })
+
+    it('reports any other failure by its exit code, without the command output', function () {
+      execFileStub.throws(lookupError(1, `Unrelated failure for ${ACCOUNT}: element not found; token=${SECRET}`))
+
+      const message = getAuthMessage()
+      expect(message).to.equal('Failed to retrieve credential: PowerShell exited with code 1')
+      expectNoCommandText(message)
+    })
+
+    it('reports a timeout without the command output', function () {
+      execFileStub.throws(Object.assign(lookupError(1, `still waiting on ${ACCOUNT}`), {code: 'ETIMEDOUT', status: null}))
+
+      const message = getAuthMessage()
+      expect(message).to.equal('Failed to retrieve credential: PowerShell did not finish within 30 seconds')
+      expectNoCommandText(message)
+    })
+
+    it('reports the same text whatever the account and service are', function () {
+      execFileStub.throws(lookupError(1, 'Access denied'))
+
+      for (const [account, service] of [['e', 'heroku-cli'], ['o', 't'], ['', ''], ['[SCRUBBED]', 'credential']]) {
+        expect(getAuthMessage(account, service)).to.equal('Failed to retrieve credential: Access denied')
       }
     })
   })
