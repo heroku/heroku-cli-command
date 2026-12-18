@@ -218,7 +218,48 @@ describe('scoped login (device grant)', () => {
       await cmd.heroku.login({device: true}).catch(error => messages.push(error.message))
 
       expect(messages[0]).to.contain('cannot be used together')
-      expect(messages[1]).to.contain('--device needs --scope or --template')
+      expect(messages[1]).to.contain('--device needs --scope, --template or --authorization')
+    })
+
+  test
+    .stderr()
+    .it('--authorization sends authorization_name and no scope or apps, and the prompt says who it logs in as', async ctx => {
+      let sent: Record<string, string> = {}
+      identity.post('/oauth/device_authorization', body => {
+        sent = parse(body as any)
+        return true
+      }).reply(200, GRANT)
+      tokenRequest().reply(200, {access_token: TOKEN, token_type: 'Bearer', user_id: USER_ID})
+
+      await new Command([], ctx.config).heroku.login({
+        authorization: 'deploy-bot', device: true, expiresIn: 3600, method: 'device',
+      })
+
+      expect(sent).to.include({authorization_name: 'deploy-bot', client_id: CLIENT, expires_in: '3600'})
+      expect(sent).not.to.have.property('scope')
+      expect(sent).not.to.have.property('apps')
+      expect(ctx.stderr).to.contain('Log in as `deploy-bot`')
+      expect(ctx.stderr).not.to.contain('Scopes:')
+      expect(ctx.stderr).not.to.contain(TOKEN)
+      expect(saved).to.deep.equal([{account: USER_ID, token: TOKEN}])
+    })
+
+  test
+    .stderr()
+    .it('--authorization refuses scope, template, apps and an interactive method, before any request', async ctx => {
+      const cmd = new Command([], ctx.config)
+      const messages: string[] = []
+      for (const extra of [{scope: ['app:selected.write']}, {template: 'scale'}, {apps: ['a']}, {method: 'interactive' as const}]) {
+        // eslint-disable-next-line no-await-in-loop
+        await cmd.heroku.login({authorization: 'deploy-bot', ...extra}).catch(error => messages.push(error.message))
+      }
+
+      expect(messages).to.have.length(4)
+      expect(messages[0]).to.contain('--authorization cannot be used with')
+      expect(messages[1]).to.contain('--authorization cannot be used with')
+      expect(messages[2]).to.contain('--authorization cannot be used with')
+      expect(messages[3]).to.contain('need the device login')
+      expect(nock.pendingMocks()).to.deep.equal([])
     })
 
   test

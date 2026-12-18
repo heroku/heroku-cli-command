@@ -31,6 +31,8 @@ export namespace Login {
   export interface Options {
     /** Apps to pre-check in the approval page's picker (names). A hint: the person still confirms. */
     apps?: string[]
+    /** A saved authorization's name (stage B): log in as a child of it. Exclusive with `scope`, `template`, `apps` and an interactive method. */
+    authorization?: string
     browser?: string
     /** Print the URL and code without opening a browser (scoped logins). */
     device?: boolean
@@ -88,7 +90,7 @@ export class Login {
   async login(opts: Login.Options = {}): Promise<void> {
     let loggedIn = false
     try {
-      const scoped = Boolean(opts.scope?.length || opts.template)
+      const scoped = Boolean(opts.scope?.length || opts.template || opts.authorization)
       // timeout after 10 minutes. Not for a scoped login: its poll ends when the code expires (the grant's
       // expires_in, also 10 minutes), and this timer's error, thrown from a timer, would crash the CLI first.
       if (!scoped) {
@@ -99,19 +101,23 @@ export class Login {
 
       if (process.env.HEROKU_API_KEY) ux.error('Cannot log in with HEROKU_API_KEY set: unset HEROKU_API_KEY first; it wins over any login')
       if (scoped) {
+        if (opts.authorization && (opts.scope?.length || opts.template || opts.apps?.length)) {
+          ux.error('--authorization cannot be used with --scope, --template or --app')
+        }
+
         if (opts.scope?.length && opts.template) ux.error('--scope and --template cannot be used together')
         if (opts.template && !templateScopes(opts.template)) {
           ux.error(`Unknown template "${opts.template}". Templates: ${LOGIN_TEMPLATES.join(', ')}`)
         }
 
-        if (opts.method && opts.method !== 'device') ux.error('--scope and --template need the device login (not -i or sso)')
+        if (opts.method && opts.method !== 'device') ux.error('--scope, --template and --authorization need the device login (not -i or sso)')
         // api caps a scoped login's lifetime by its own setting, so the 30-day cap doesn't apply
         const auth = await this.device(opts)
         await this.saveToken(auth)
         return
       }
 
-      if (opts.device) ux.error('--device needs --scope or --template')
+      if (opts.device) ux.error('--device needs --scope, --template or --authorization')
       if (opts.expiresIn && opts.expiresIn > thirtyDays) ux.error('Cannot set an expiration longer than thirty days')
 
       const previousToken = await this.heroku.getAuth()
@@ -345,7 +351,8 @@ export class Login {
   // user profile (E5: the email needs `identity`), so the netrc entry's login is the user id from the token response.
   // The token is never printed.
   private async device(opts: Login.Options): Promise<NetrcEntry> {
-    const scope = opts.scope?.length ? opts.scope : templateScopes(opts.template!)!
+    const name = opts.authorization
+    const scope = name ? [] : (opts.scope?.length ? opts.scope : templateScopes(opts.template!)!)
     const clientId = process.env.HEROKU_OAUTH_CLIENT_ID || CLI_CLIENT_ID
     const formHeaders = {accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded'}
 
@@ -353,11 +360,12 @@ export class Login {
     try {
       const {body} = await withoutHttpDebug(() => HTTP.post<DeviceAuthorization>(`${this.identityHost}/oauth/device_authorization`, {
         body: form({
-          apps: opts.apps?.join(','),
+          apps: name ? undefined : opts.apps?.join(','),
+          authorization_name: name,
           client_id: clientId,
           description: hostname, // api shows it as "Heroku CLI: <hostname>"
           expires_in: opts.expiresIn ? String(opts.expiresIn) : undefined,
-          scope: scope.join(' '),
+          scope: name ? undefined : scope.join(' '),
         }),
         headers: formHeaders,
       }))
@@ -369,7 +377,7 @@ export class Login {
     const url = grant.verification_uri_complete ?? grant.verification_uri
     ux.stderr(`heroku: To log in, open ${ansis.greenBright(grant.verification_uri)} and enter the code ${ansis.bold(grant.user_code)}`)
     if (grant.verification_uri_complete) ux.stderr(`heroku: Or open ${ansis.greenBright(grant.verification_uri_complete)}`)
-    ux.stderr(`heroku: The code expires in ${Math.round(grant.expires_in / 60)} minutes. Scopes: ${scope.join(' ')}`)
+    ux.stderr(`heroku: The code expires in ${Math.round(grant.expires_in / 60)} minutes. ${name ? `Log in as \`${name}\`` : `Scopes: ${scope.join(' ')}`}`)
     if (!opts.device) {
       try {
         const open = (await import('open')).default
