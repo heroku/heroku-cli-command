@@ -6,6 +6,7 @@ import {ux} from '@oclif/core/ux'
 import debug from 'debug'
 import * as url from 'node:url'
 
+import {apiKeyFromEnv, apiKeySet} from './api-key.js'
 import {getStorageConfig} from './credential-manager-core/lib/credential-storage-selector.js'
 import {deleteLoginState, readLoginState} from './credential-manager-core/lib/login-state.js'
 import {type AuthEntry, getAuth as getStoredAuth, removeAuth} from './credential-manager.js'
@@ -243,7 +244,7 @@ export class APIClient {
           if (!(error instanceof HTTPError)) throw error
           if (retries > 0) {
             if (opts.retryAuth !== false && error.http.statusCode === 401) {
-              if (process.env.HEROKU_API_KEY) {
+              if (apiKeySet()) {
                 throw new Error('The token provided to HEROKU_API_KEY is invalid. Please double-check that you have the correct token, or run `heroku login` without HEROKU_API_KEY set.')
               }
 
@@ -358,10 +359,11 @@ export class APIClient {
 
   async getAuthEntry(): Promise<AuthEntry | undefined> {
     if (this._auth) return {account: this._account, token: this._auth}
-    if (process.env.HEROKU_API_TOKEN && !process.env.HEROKU_API_KEY) warn('HEROKU_API_TOKEN is set but you probably meant HEROKU_API_KEY')
-    if (process.env.HEROKU_API_KEY) {
+    if (process.env.HEROKU_API_TOKEN && !apiKeySet()) warn('HEROKU_API_TOKEN is set but you probably meant HEROKU_API_KEY')
+    const envKey = apiKeyFromEnv()
+    if (envKey) {
       this._account = undefined
-      this._auth = process.env.HEROKU_API_KEY
+      this._auth = envKey
       return {account: this._account, token: this._auth}
     }
 

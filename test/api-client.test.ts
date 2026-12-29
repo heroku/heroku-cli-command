@@ -12,6 +12,7 @@ import {stderr} from 'stdout-stderr'
 
 const SYSTEM_TMPDIR = os.tmpdir()
 
+import {EMPTY_API_KEY} from '../src/api-key.js'
 import {Command as CommandBase} from '../src/command.js'
 import {writeLoginState} from '../src/credential-manager-core/lib/login-state.js'
 import {setCredentialManagerProvider} from '../src/credential-manager.js'
@@ -442,6 +443,48 @@ describe('api_client', () => {
             throw new TypeError('Unexpected error')
           }
         }
+      })
+
+    // E4: `HEROKU_API_KEY= heroku …` used to fall back to the stored login
+    test
+      .it('errors when HEROKU_API_KEY is set but empty, without reading the stored login or calling the API', async ctx => {
+        let getCalls = 0
+        process.env.HEROKU_API_KEY = ''
+        setCredentialManagerProvider({
+          async getAuth() {
+            getCalls++
+            return {account: 'login@example.com', token: 'the-login'}
+          },
+          async removeAuth() {},
+          async saveAuth() {},
+        })
+        api = nock('https://api.heroku.com')
+        const cmd = new Command([], ctx.config)
+        cmd.config = ctx.config
+        let message: string | undefined
+        try {
+          await cmd.heroku.get('/account')
+        } catch (error) {
+          message = (error as Error).message
+        }
+
+        expect(message).to.equal(EMPTY_API_KEY)
+        expect(getCalls).to.equal(0)
+        expect(api.isDone()).to.equal(true)
+      })
+
+    test
+      .it('treats a blank HEROKU_API_KEY as empty', async ctx => {
+        process.env.HEROKU_API_KEY = '  '
+        const cmd = new Command([], ctx.config)
+        let message: string | undefined
+        try {
+          await cmd.heroku.getAuthEntry()
+        } catch (error) {
+          message = (error as Error).message
+        }
+
+        expect(message).to.equal(EMPTY_API_KEY)
       })
   })
 

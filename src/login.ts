@@ -9,6 +9,7 @@ import os from 'node:os'
 import * as readline from 'node:readline'
 
 import {APIClient, HerokuAPIError} from './api-client.js'
+import {apiKeySet} from './api-key.js'
 import {getStorageConfig} from './credential-manager-core/lib/credential-storage-selector.js'
 import {writeLoginState} from './credential-manager-core/lib/login-state.js'
 import {saveAuth} from './credential-manager.js'
@@ -99,7 +100,7 @@ export class Login {
         }, 1000 * 60 * 10).unref()
       }
 
-      if (process.env.HEROKU_API_KEY) ux.error('Cannot log in with HEROKU_API_KEY set: unset HEROKU_API_KEY first; it wins over any login')
+      if (apiKeySet()) ux.error('Cannot log in with HEROKU_API_KEY set: unset HEROKU_API_KEY first; it wins over any login')
       if (scoped) {
         if (opts.authorization && (opts.scope?.length || opts.template || opts.apps?.length)) {
           ux.error('--authorization cannot be used with --scope, --template or --app')
